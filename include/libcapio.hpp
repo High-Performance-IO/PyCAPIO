@@ -1,6 +1,10 @@
 #ifndef PYCAPIO_LIBCAPIO_HPP
 #define PYCAPIO_LIBCAPIO_HPP
 #include <dirent.h>
+#ifdef __APPLE__
+#include "common/dirent.hpp"
+using dirent64 = linux_dirent64; // the records that the CAPIO server sends
+#endif
 #include <filesystem>
 
 #include "common/constants.hpp"

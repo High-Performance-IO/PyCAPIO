@@ -15,6 +15,9 @@ def _is_test_workflow_segment(name: str) -> bool:
 
 
 def check_shm_cleaned():
+    if not Path("/dev/shm").is_dir():  # macOS cannot list its shared memory
+        return True
+
     for file_path in Path("/dev/shm").iterdir():
         if not file_path.is_file() or not _is_test_workflow_segment(file_path.name):
             continue

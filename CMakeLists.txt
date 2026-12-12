@@ -63,6 +63,11 @@ install(
 ########################
 
 file(GLOB PYCAPIO_SOURCES "${CMAKE_SOURCE_DIR}/src/*.cpp")
+# macOS has its own client on top of the CAPIO request and cache headers (_libcapio_macos.hpp).
+# It needs a CAPIO with the macOS port: see the README
+if (APPLE)
+    list(APPEND PYCAPIO_SOURCES "${capio_SOURCE_DIR}/capio/posix/src/file_descriptor_table.cpp")
+endif ()
 
 pybind11_add_module(_pycapio ${PYCAPIO_SOURCES})
 
@@ -90,6 +95,12 @@ else ()
 endif ()
 
 target_compile_definitions(_pycapio PRIVATE PYCAPIO_BINDINGS)
+if (APPLE)
+    target_compile_definitions(_pycapio PRIVATE CAPIO_MEM_STREAM=1)
+    target_include_directories(_pycapio BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/include/compat/macos)
+    target_compile_options(_pycapio PRIVATE
+            "SHELL:-include ${capio_SOURCE_DIR}/capio/common/macos.hpp")
+endif ()
 target_compile_definitions(_pycapio PRIVATE CAPIO_VERSION="${CMAKE_PROJECT_VERSION}")
 
 message(STATUS "CAPIO_PREFIX = ${capio_SOURCE_DIR}")

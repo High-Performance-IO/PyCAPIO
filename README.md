@@ -24,6 +24,18 @@ At Compile time, [CAPIO](https://github.com/High-Performance-IO/capio) is also f
 
 ---
 
+### macOS (experimental)
+
+macOS needs a CAPIO with the macOS port, which the pinned release does not have yet. Point the
+build at a checkout of it:
+
+```bash
+pip install . -C cmake.define.FETCHCONTENT_SOURCE_DIR_CAPIO=/path/to/capio
+```
+
+Only the memory variant of CAPIO is supported, from a single thread per process. As on Linux, a
+`stat` of a file that does not exist waits for a producer to create it.
+
 ## Installation
 
 ### From PyPI (Recommended)
