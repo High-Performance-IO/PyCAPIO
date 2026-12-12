@@ -3,6 +3,10 @@
 
 #include <cstdint>
 #include <dirent.h>
+#ifdef __APPLE__
+#include "common/dirent.hpp"
+using dirent64 = linux_dirent64; // the records that the CAPIO server sends
+#endif
 #include <filesystem>
 #include <string>
 

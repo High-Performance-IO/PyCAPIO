@@ -17,6 +17,13 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+// the calls the CAPIO headers name and macOS lacks. SYS_getcwd is only named by unused code
+#define SYS_exit_group SYS_exit
+#define SYS_fdatasync SYS_fsync
+#define SYS_getcwd (-1)
+#endif
+
 namespace pycapio::compat {
 
 template <typename T> inline long syscall_arg(T value) {
@@ -36,6 +43,11 @@ template <typename T> inline long syscall_arg(T value) {
  * reported by returning the negated error code (-errno) instead of -1.
  */
 template <typename... Args> inline long syscall_no_intercept(long syscall_number, Args... args) {
+#ifdef __APPLE__
+    if (syscall_number == SYS_gettid) { // macOS has the number, with another meaning
+        return gettid();
+    }
+#endif
     const long result = ::syscall(syscall_number, syscall_arg(args)...);
     return result == -1 ? -errno : result;
 }

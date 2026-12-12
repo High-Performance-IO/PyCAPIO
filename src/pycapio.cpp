@@ -2,7 +2,11 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
+#ifdef __APPLE__
+#include "_libcapio_macos.hpp"
+#else
 #include "_libcapio_impl.hpp"
+#endif
 
 #include "IOWrapper.hpp"
 #include "OsPath.hpp"
