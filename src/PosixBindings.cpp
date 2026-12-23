@@ -228,6 +228,16 @@ void register_data(py::module_ &m) {
             return call(SYS_writev, fd, vectors.data(), vectors.size());
         },
         "Write buffers", py::arg("fd"), py::arg("buffers"));
+    m.def(
+        "pycapio_fsync",
+        [](const int fd) {
+            const auto result = [&] {
+                const py::gil_scoped_release release;
+                return libcapio_fsync(fd);
+            }();
+            check(result);
+        },
+        "Make what was written to a descriptor durable", py::arg("fd"));
     m.def("pycapio_flush", &libcapio_flush, "Send the server the data still in the write cache",
           py::call_guard<py::gil_scoped_release>());
 #ifdef SYS_sync_file_range
@@ -423,9 +433,9 @@ void register_directories(py::module_ &m) {
         "pycapio_rename",
         [](const Path &src, const Path &dst, const int src_dir_fd, const int dst_dir_fd,
            const unsigned flags) {
-            // The files of CAPIO are in the memory of the server: another file system
-            if (libcapio_is_capio_path(src, src_dir_fd) !=
-                libcapio_is_capio_path(dst, dst_dir_fd)) {
+            // Files in the memory of the server are on another file system
+            if (libcapio_in_memory() && libcapio_is_capio_path(src, src_dir_fd) !=
+                                            libcapio_is_capio_path(dst, dst_dir_fd)) {
                 throw CapioOsError(EXDEV, src);
             }
             const Target from(src, src_dir_fd), to(dst, dst_dir_fd);

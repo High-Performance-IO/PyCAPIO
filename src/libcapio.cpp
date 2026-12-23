@@ -1,5 +1,6 @@
 #include "libcapio.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdlib>
@@ -14,62 +15,63 @@
 #include <vector>
 
 #include <csignal>
+#include <dlfcn.h>
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "common/path.hpp"
-#include "common/syscall.hpp"
-
-#include "syscall/capio_syscall_adapter.hpp"
-#include "utils/client_requests.hpp"
-#include "utils/path_resolver.hpp"
-#include "utils/process_state.hpp"
-#include "utils/thread_context.hpp"
-
+#include "CapioClient.hpp"
 #include "PyCapioException.hpp"
 
 namespace {
 
-bool initialized      = false;
-pid_t capio_server_id = -1; ///< PID of the server, if this process started it
+/// The variant that this process loaded. It is never unloaded
+std::atomic<const CapioClient *> client = nullptr;
 
-/// The client of the process. CAPIO keeps one for each thread, and its server knows the
-/// descriptors by thread: a Python file object is used from any thread, so they share this one.
-ThreadContext *client = nullptr;
+std::atomic<bool> initialized = false;
+pid_t capio_server_id         = -1; ///< PID of the server, if this process started it
 
-/// Protects the client. Replaced in the child of a fork, where its owner may not exist
-auto client_mutex = std::make_unique<std::mutex>();
-
-/// Whether the parent of the next forked child announces it to the server
-bool announces_child = false;
+/// Protects the initialisation. Replaced in the child of a fork, where its owner may not exist
+auto init_mutex = std::make_unique<std::mutex>();
 
 /// The names CAPIO read from the environment, once for the whole process
 struct Identity {
-    std::string dir, app, workflow;
+    std::string dir, app, workflow, variant;
     bool operator==(const Identity &other) const {
-        return dir == other.dir && app == other.app && workflow == other.workflow;
+        return dir == other.dir && app == other.app && workflow == other.workflow &&
+               variant == other.variant;
     }
 };
 std::optional<Identity> identity;
 std::optional<Identity> given_identity; ///< The arguments of the first libcapio_init
 
-/// CAPIO_DIR as it was given: it may reach the real one through a symbolic link
-std::filesystem::path given_capio_dir;
-
-std::string log_preamble() {
+std::string log_preamble(const std::string &app) {
     char host_name[HOST_NAME_MAX + 1]{};
     gethostname(host_name, HOST_NAME_MAX);
-    return "[[LIBCAPIO::" + std::string(host_name) + "::" + ProcessState::appName() +
-           "::" + std::to_string(getpid()) + "]] ";
+    return "[[LIBCAPIO::" + std::string(host_name) + "::" + app + "::" + std::to_string(getpid()) +
+           "]] ";
 }
 
 /// The environment variable @p name, set to @p fallback first if it is unset
 std::string environment(const char *name, const std::string &fallback) {
     setenv(name, fallback.c_str(), 0);
     return std::getenv(name);
+}
+
+/// Load the client library of @p variant, which is next to the Python module
+const CapioClient *load_client(const std::string &variant) {
+    Dl_info module{};
+    dladdr(reinterpret_cast<const void *>(&libcapio_init), &module);
+    const auto path =
+        std::filesystem::path(module.dli_fname).parent_path() / ("_capio_" + variant + ".so");
+    void *library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void *getter  = library != nullptr ? dlsym(library, PYCAPIO_CLIENT_SYMBOL) : nullptr;
+    if (getter == nullptr) {
+        throw PyCapioException(std::string("Could not load the CAPIO client: ") + dlerror());
+    }
+    return reinterpret_cast<CapioClientGetter>(getter)();
 }
 
 bool shm_ready(const std::string &name) {
@@ -138,12 +140,13 @@ pid_t spawn_server(const std::string &exec_path, const std::string &capio_cl_con
     return pid;
 }
 
-void start_or_attach_server(const std::string &workflow, const std::string &exec_path,
-                            const std::string &capio_cl_config, const int timeout_seconds) {
+void start_or_attach_server(const std::string &workflow, const std::string &app,
+                            const std::string &exec_path, const std::string &capio_cl_config,
+                            const int timeout_seconds) {
     const StartupSemaphore boot_lock(workflow);
     if (boot_lock && !shm_exists(workflow)) {
         capio_server_id = spawn_server(exec_path, capio_cl_config);
-        std::cout << log_preamble() << "Started CAPIO server with PID: " << capio_server_id
+        std::cout << log_preamble(app) << "Started CAPIO server with PID: " << capio_server_id
                   << std::endl;
     }
     // The server makes the queue of the requests last: a client that starts before it would wait
@@ -167,53 +170,6 @@ void start_or_attach_server(const std::string &workflow, const std::string &exec
         throw PyCapioException("The CAPIO server of workflow " + workflow + " is not ready after " +
                                std::to_string(timeout_seconds) + " seconds");
     }
-}
-
-/// Point the variables of CAPIO, which are of the thread, to the client of the process
-void use_client() {
-    thread_context  = client;
-    cache           = client != nullptr ? &client->getCache() : nullptr;
-    client_requests = client != nullptr ? &client->getRequests() : nullptr;
-}
-
-bool under(const std::filesystem::path &directory, const std::filesystem::path &path) {
-    return !directory.empty() && PathResolver::isPrefix(directory, path);
-}
-
-/// The absolute path of @p path if CAPIO handles it, nothing otherwise
-std::optional<std::string> capio_path(const std::filesystem::path &path, const int dirfd) {
-    if (!initialized || path.empty()) {
-        return {};
-    }
-    std::filesystem::path absolute = path;
-    if (path.is_relative()) {
-        if (dirfd != AT_FDCWD) {
-            char link[PATH_MAX + 1]{};
-            const auto known = fd_table->findPath(dirfd);
-            if (!known &&
-                readlink(("/proc/self/fd/" + std::to_string(dirfd)).c_str(), link, PATH_MAX) < 0) {
-                return {};
-            }
-            absolute = std::filesystem::path(known ? *known : link) / path;
-        } else if (PathResolver::isCapioPath(process_state->currentDir())) {
-            absolute = process_state->currentDir() / path;
-        } else {
-            std::error_code error;
-            absolute = std::filesystem::current_path(error) / path;
-            if (error) {
-                return {};
-            }
-        }
-    }
-    absolute = PathResolver::normalPath(absolute);
-    if (!PathResolver::isCapioPath(absolute) && under(given_capio_dir, absolute)) {
-        absolute = PathResolver::normalPath(PathResolver::capioDir() /
-                                            absolute.lexically_relative(given_capio_dir));
-    }
-    if (!PathResolver::isCapioPath(absolute) || is_forbidden_path(absolute.native())) {
-        return {};
-    }
-    return absolute.native();
 }
 
 } // namespace
@@ -251,71 +207,65 @@ StartupSemaphore::operator bool() const { return fp != -1; }
 
 int libcapio_init(const std::filesystem::path &CAPIO_DIR, const std::string &CAPIO_APP_NAME,
                   const std::string &CAPIO_WORKFLOW_NAME, const std::string &capio_server_exec_path,
-                  const std::string &capio_cl_config, const int await_server_timeout_seconds) {
-    const std::lock_guard lock(*client_mutex);
-    if (initialized) {
+                  const std::string &capio_cl_config, const int await_server_timeout_seconds,
+                  const std::string &variant) {
+    const std::lock_guard lock(*init_mutex);
+    if (variant != PYCAPIO_MEMORY_VARIANT && variant != PYCAPIO_FS_VARIANT) {
+        throw PyCapioException("Unknown CAPIO variant '" + variant + "': use '" +
+                               PYCAPIO_MEMORY_VARIANT + "' or '" + PYCAPIO_FS_VARIANT + "'");
+    }
+    if (initialized && identity->variant == variant) {
         return capio_server_id;
     }
 
     const Identity given{std::filesystem::absolute(CAPIO_DIR).string(), CAPIO_APP_NAME,
-                         CAPIO_WORKFLOW_NAME};
+                         CAPIO_WORKFLOW_NAME, variant};
     if (given_identity && !(*given_identity == given)) {
         throw PyCapioException(
             "CAPIO was already used in this process with CAPIO_DIR=" + identity->dir +
             ", CAPIO_APP_NAME=" + identity->app + ", CAPIO_WORKFLOW_NAME=" + identity->workflow +
-            ": it cannot change them. Use another process");
+            " and the " + identity->variant +
+            " variant: it cannot change them. Use another process");
     }
     const Identity requested{environment("CAPIO_DIR", given.dir),
                              environment("CAPIO_APP_NAME", given.app),
-                             environment("CAPIO_WORKFLOW_NAME", given.workflow)};
-    start_or_attach_server(requested.workflow, capio_server_exec_path, capio_cl_config,
-                           await_server_timeout_seconds);
-    identity        = requested;
-    given_identity  = given;
-    given_capio_dir = PathResolver::normalPath(std::filesystem::absolute(requested.dir));
-
-    // From here on, as the constructor of CAPIO's interception library does
-    if (process_state == nullptr) {
-        FileDescriptorTable::protectAcrossFork();
-        // with the CAPIO descriptors of the program before an exec, if any
-        process_state = new ProcessState(ThreadContext::currentTid());
-    } else {
-        process_state = new ProcessState(); // never deleted, as in CAPIO
+                             environment("CAPIO_WORKFLOW_NAME", given.workflow), variant};
+    if (variant == PYCAPIO_FS_VARIANT && !std::filesystem::is_directory(requested.dir)) {
+        throw PyCapioException("CAPIO_DIR=" + requested.dir +
+                               " is not a directory: the fs variant keeps its files there");
     }
-    fd_table = &process_state->getFdTable();
-    ThreadContext::initialize();
-    client = thread_context;
-    for (const int fd : fd_table->closedByExec()) {
-        client_requests->close(fd);
+    if (client == nullptr) {
+        client = load_client(variant);
     }
+    start_or_attach_server(requested.workflow, requested.app, capio_server_exec_path,
+                           capio_cl_config, await_server_timeout_seconds);
+    identity       = requested;
+    given_identity = given;
+    client.load()->connect();
     initialized = true;
 
     if (const char *silent = std::getenv("SILENT");
         silent != nullptr && std::strcmp(silent, "OFF") == 0) {
-        const auto preamble = log_preamble();
-        std::cout << preamble << "CAPIO_DIR: " << PathResolver::capioDir().native() << '\n'
+        const auto preamble = log_preamble(requested.app);
+        std::cout << preamble << "CAPIO_DIR: " << libcapio_get_capio_dir().native() << '\n'
                   << preamble << "CAPIO_APP_NAME: " << requested.app << '\n'
-                  << preamble << "CAPIO_WORKFLOW_NAME: " << requested.workflow << std::endl;
+                  << preamble << "CAPIO_WORKFLOW_NAME: " << requested.workflow << '\n'
+                  << preamble << "Variant: " << variant << std::endl;
     }
     return capio_server_id;
 }
 
 void libcapio_teardown(const bool teardown_server) {
-    const std::lock_guard lock(*client_mutex);
+    const std::lock_guard lock(*init_mutex);
     if (initialized) {
-        use_client();
-        // A forked child that made no CAPIO call is not a client: it has nothing to end
-        if (!ThreadContext::isCreatingProcess()) {
-            const auto responses = identity->workflow + "_" + SHM_COMM_CHAN_NAME_RESP +
-                                   std::to_string(ThreadContext::currentTid());
-            CapioProcess::exitGroup();
+        if (const long tid = client.load()->disconnect(); tid >= 0) {
             // The server answers nothing. It has committed the files of this process once it
             // removes its queue, which another client with the same thread id must not find
+            const auto responses =
+                identity->workflow + "_" + SHM_COMM_CHAN_NAME_RESP + std::to_string(tid);
             wait_until(std::chrono::seconds(5),
                        [&] { return !shm_exists(responses) || server_exited(); });
         }
-        client = nullptr; // never deleted: that would unlink the queue all the clients share
-        use_client();
         initialized = false;
     }
     if (teardown_server && capio_server_id > 0) {
@@ -327,42 +277,37 @@ void libcapio_teardown(const bool teardown_server) {
 
 bool libcapio_is_initialized() { return initialized; }
 
+std::string libcapio_variant() { return identity ? identity->variant : ""; }
+
+bool libcapio_in_memory() { return initialized && client.load()->in_memory; }
+
 std::filesystem::path libcapio_get_capio_dir() {
     if (!identity) {
         throw PyCapioException("CAPIO is not initialized");
     }
-    return PathResolver::capioDir();
+    return client.load()->capio_dir();
 }
 
 void libcapio_fork_prepare() {
     if (initialized) {
-        const std::lock_guard lock(*client_mutex);
-        use_client();
-        cache->flushWrites(); // the child must find what this process wrote
-        ThreadContext::noteClone(0);
-        announces_child = true;
+        client.load()->fork_prepare();
     }
 }
 
 void libcapio_fork_parent(const int child) {
-    if (announces_child) {
-        const std::lock_guard lock(*client_mutex);
-        use_client();
-        announces_child = false;
-        ThreadContext::cloneParent(child); // does nothing for a fork that failed
+    if (initialized) {
+        client.load()->fork_parent(child);
     }
 }
 
 void libcapio_fork_child() {
     // The lock may be held by a thread that the child does not have: it is left as it is
-    static_cast<void>(client_mutex.release());
-    client_mutex    = std::make_unique<std::mutex>();
+    static_cast<void>(init_mutex.release());
+    init_mutex      = std::make_unique<std::mutex>();
     capio_server_id = -1; // the server is of the parent
-    if (initialized) {
-        use_client();
-        ThreadContext::deferSetup(announces_child);
+    if (client != nullptr) {
+        client.load()->fork_child();
     }
-    announces_child = false;
 }
 
 // -----------------------------------------------------------------------------
@@ -371,30 +316,23 @@ void libcapio_fork_child() {
 
 long libcapio_syscall(const long number, const long arg0, const long arg1, const long arg2,
                       const long arg3, const long arg4, const long arg5) {
-    static constexpr auto table = CapioSyscallAdapter::buildSyscallTable();
-    if (initialized && number >= 0 && number < CapioSyscallAdapter::tableSize) {
-        const std::lock_guard lock(*client_mutex);
-        use_client();
-        // The child of a fork becomes a client at its first call
-        if (ThreadContext::isCreatingProcess()) {
-            ThreadContext::settle(true, false);
-            client = thread_context;
-        }
-        if (const CPResult_t result = table[number](arg0, arg1, arg2, arg3, arg4, arg5)) {
-            return *result;
-        }
+    if (initialized) {
+        return client.load()->syscall(number, arg0, arg1, arg2, arg3, arg4, arg5);
     }
-    return syscall_no_intercept(number, arg0, arg1, arg2, arg3, arg4, arg5);
+    const long result = syscall(number, arg0, arg1, arg2, arg3, arg4, arg5);
+    return result == -1 ? -errno : result;
 }
 
 bool libcapio_is_capio_path(const std::filesystem::path &path, const int dirfd) {
-    return capio_path(path, dirfd).has_value();
+    return initialized && client.load()->capio_path(path, dirfd).has_value();
 }
 
-bool libcapio_is_capio_fd(const int fd) { return initialized && fd_table->isFile(fd); }
+bool libcapio_is_capio_fd(const int fd) {
+    return initialized && client.load()->fd_path(fd).has_value();
+}
 
 std::string libcapio_fd_path(const int fd) {
-    const auto path = initialized ? fd_table->findPath(fd) : std::nullopt;
+    const auto path = initialized ? client.load()->fd_path(fd) : std::nullopt;
     if (!path) {
         throw CapioOsError(EBADF);
     }
@@ -402,7 +340,8 @@ std::string libcapio_fd_path(const int fd) {
 }
 
 std::string libcapio_resolve(const std::filesystem::path &path, const int dirfd) {
-    return capio_path(path, dirfd).value_or(path.native());
+    return initialized ? client.load()->capio_path(path, dirfd).value_or(path.native())
+                       : path.native();
 }
 
 int libcapio_open(const std::filesystem::path &path, const int flags, const mode_t mode,
@@ -444,9 +383,15 @@ long libcapio_stat(const std::filesystem::path &path, struct stat *statbuf, cons
 }
 
 void libcapio_flush() {
-    const std::lock_guard lock(*client_mutex);
-    if (initialized && !ThreadContext::isCreatingProcess()) {
-        use_client();
-        cache->flushWrites();
+    if (initialized) {
+        client.load()->flush();
     }
+}
+
+long libcapio_fsync(const int fd) {
+    if (libcapio_in_memory() && libcapio_is_capio_fd(fd)) {
+        libcapio_flush(); // no more than that: there is no disk
+        return 0;
+    }
+    return libcapio_syscall(SYS_fsync, fd);
 }

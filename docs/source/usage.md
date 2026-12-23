@@ -55,8 +55,21 @@ and described in {doc}`api/native`.
 
 There is a `pycapio_*` function for each system call that CAPIO handles. It takes
 the arguments of its namesake in {mod}`os` and raises {class}`OSError` when it
-fails. A call that CAPIO does not support on its files, such as `pycapio_pread`,
-raises {class}`NotImplementedError`.
+fails. A call that the variant in use does not support on CAPIO files, such as
+`pycapio_pread` in memory, raises {class}`NotImplementedError`.
+
+## Where the files are: the two variants
+
+CAPIO has two variants, chosen with the `variant` parameter of
+{func}`~pycapio.CapioContext` and `pycapio_init`, or with `pycapio --variant`:
+
+- `memory` (default) keeps the files of the CAPIO directory in the memory of the
+  CAPIO server. They are never on disk, and end with the server.
+- `fs` keeps them in the directory itself, which must exist. The kernel reads and
+  writes them, and CAPIO makes the readers wait for the data they need.
+
+All the applications of a workflow must use the same variant: the server refuses
+another one, and CAPIO then ends the process. A process uses one variant only.
 
 ## What to expect
 
@@ -65,10 +78,18 @@ raises {class}`NotImplementedError`.
 - **Missing files.** `open`, {func}`os.stat` and {func}`os.path.exists` on a file
   that does not exist yet wait until it is created, unless the CAPIO-CL
   configuration names the application as a producer of the file.
-- **Granularity.** With the `no_update` fire rule, a consumer gets data once a
+- **Workflows at the same time**, with the `fs` variant. Servers tell each other which files are complete by
+  multicast, and CAPIO does not include the name of the workflow. If two workflows
+  that run at the same time on one network use the same file name in their CAPIO
+  directories, one may treat the unfinished file of the other as complete, and its
+  readers get less data without an error. Use different file names, or start the
+  servers of each workflow by hand with their own
+  `-o capiocl.monitor.mcast.commit.port=PORT`.
+- **Granularity.** In memory, with the `no_update` fire rule, a consumer gets data once a
   line of CAPIO's cache is there (256 KiB by default), or the file is committed.
 - **Renames** into or out of the CAPIO directory fail with `EXDEV`, as between two
-  file systems. {func}`shutil.move` then copies the file.
+  file systems, if the files are in memory. {func}`shutil.move` then copies the
+  file.
 - **Processes and threads.** A process uses one CAPIO directory, workflow and
   application name. Its threads share one CAPIO client: while one of them waits
   for data, the CAPIO calls of the others wait too. Use separate processes for a

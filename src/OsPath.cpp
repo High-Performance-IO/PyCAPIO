@@ -102,8 +102,11 @@ std::pair<std::string, std::string> OsPath::split(const std::filesystem::path &p
 std::string OsPath::normcase(const std::filesystem::path &p) { return p.string(); }
 
 std::string OsPath::realpath(const std::filesystem::path &path) {
-    if (libcapio_is_capio_path(path)) { // a CAPIO path has no symbolic links
-        return libcapio_resolve(path);
+    if (libcapio_is_capio_path(path)) {
+        const std::filesystem::path resolved = libcapio_resolve(path);
+        // There are no symbolic links in memory
+        return libcapio_in_memory() ? resolved.string()
+                                    : std::filesystem::weakly_canonical(resolved).string();
     }
     try {
         return std::filesystem::canonical(path).string();

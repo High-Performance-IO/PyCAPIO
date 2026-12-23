@@ -8,8 +8,6 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
-#include "utils/common.hpp" // CapioUnimplementedException
-
 #include "IOWrapper.hpp"
 #include "OsPath.hpp"
 #include "PosixBindings.hpp"
@@ -122,7 +120,7 @@ PYBIND11_MODULE(_pycapio, m) {
             if (value) { // otherwise Python has set the error of the call
                 PyErr_SetObject(py11::type::handle_of(value).ptr(), value.ptr());
             }
-        } catch (const CapioUnimplementedException &error) {
+        } catch (const CapioUnsupportedError &error) {
             PyErr_SetString(PyExc_NotImplementedError, error.what());
         }
     });
@@ -132,13 +130,20 @@ PYBIND11_MODULE(_pycapio, m) {
           py11::arg("CAPIO_WORKFLOW_NAME")          = CAPIO_DEFAULT_WORKFLOW_NAME,
           py11::arg("capio_server_exec_path")       = "capio_server",
           py11::arg("capio_cl_configuration_file")  = "",
-          py11::arg("await_server_timeout_seconds") = PYCAPIO_DEFAULT_SERVER_TIMEOUT, ReleaseGil());
+          py11::arg("await_server_timeout_seconds") = PYCAPIO_DEFAULT_SERVER_TIMEOUT,
+          py11::arg("variant")                      = PYCAPIO_MEMORY_VARIANT, ReleaseGil());
 
     m.def("pycapio_teardown", &libcapio_teardown, "Teardown libcapio",
           py11::arg("teardown_server") = false, ReleaseGil());
 
     m.def("pycapio_is_initialized", &libcapio_is_initialized,
           "Whether CAPIO is initialized in this process");
+
+    m.def("pycapio_variant", &libcapio_variant,
+          "The CAPIO variant of this process, empty before the first initialization");
+
+    m.def("_resolve", &libcapio_resolve, "Absolute path of a CAPIO path", py11::arg("path"),
+          py11::arg("dir_fd") = AT_FDCWD);
 
     m.def("pycapio_get_capio_dir", &libcapio_get_capio_dir, "Get capio directory");
 

@@ -3,6 +3,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 
 #include <fcntl.h>
@@ -36,6 +37,15 @@ class CapioOsError final : public std::exception {
 };
 
 /**
+ * @brief A call that the variant in use does not support on CAPIO files, raised in Python as
+ * @c NotImplementedError.
+ */
+class CapioUnsupportedError final : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+/**
  * @brief RAII guard that serialises CAPIO server startup across processes.
  *
  * On construction it acquires a per-workflow lock so that only one process
@@ -66,6 +76,12 @@ class StartupSemaphore final {
 /// @brief Default time, in seconds, a server is given to become ready.
 constexpr int PYCAPIO_DEFAULT_SERVER_TIMEOUT = 10;
 
+/// @brief The variant that keeps CAPIO files in the memory of the server.
+constexpr char PYCAPIO_MEMORY_VARIANT[] = "memory";
+
+/// @brief The variant that keeps CAPIO files on the file system.
+constexpr char PYCAPIO_FS_VARIANT[] = "fs";
+
 /**
  * @brief Initialise CAPIO and start or attach to the CAPIO server.
  *
@@ -79,6 +95,8 @@ constexpr int PYCAPIO_DEFAULT_SERVER_TIMEOUT = 10;
  * @param capio_server_exec_path Path or name of the CAPIO server executable.
  * @param capio_cl_config Optional path to a CAPIO-CL configuration file.
  * @param await_server_timeout_seconds Seconds to wait for the server to be ready.
+ * @param variant @c "memory" or @c "fs": where CAPIO files are. All the applications of a workflow
+ * must use the same: the server refuses another one, and CAPIO then ends the process.
  * @return The PID of the server if this process started it, -1 otherwise.
  */
 int libcapio_init(const std::filesystem::path &CAPIO_DIR    = ".",
@@ -86,7 +104,8 @@ int libcapio_init(const std::filesystem::path &CAPIO_DIR    = ".",
                   const std::string &CAPIO_WORKFLOW_NAME    = CAPIO_DEFAULT_WORKFLOW_NAME,
                   const std::string &capio_server_exec_path = "capio_server",
                   const std::string &capio_cl_config        = "",
-                  int await_server_timeout_seconds          = PYCAPIO_DEFAULT_SERVER_TIMEOUT);
+                  int await_server_timeout_seconds          = PYCAPIO_DEFAULT_SERVER_TIMEOUT,
+                  const std::string &variant                = PYCAPIO_MEMORY_VARIANT);
 
 /**
  * @brief Tell the server that this process is done, and optionally stop the server.
@@ -96,6 +115,12 @@ void libcapio_teardown(bool teardown_server = false);
 
 /// @brief Whether CAPIO is initialised in this process.
 bool libcapio_is_initialized();
+
+/// @brief The variant this process uses, empty before the first initialisation.
+std::string libcapio_variant();
+
+/// @brief Whether CAPIO is initialised, and keeps its files in the memory of the server.
+bool libcapio_in_memory();
 
 /// @brief The resolved CAPIO directory.
 std::filesystem::path libcapio_get_capio_dir();
@@ -209,6 +234,12 @@ long libcapio_stat(const std::filesystem::path &path, struct stat *statbuf, int 
  * @brief Send the server the data still in the write cache.
  */
 void libcapio_flush();
+
+/**
+ * @brief Make what was written to a file durable. A CAPIO file in memory is sent to the server.
+ * @return @c 0 on success, or the negated @c errno value on error.
+ */
+long libcapio_fsync(int fd);
 
 /// @brief Before a fork that is followed by libcapio_fork_parent() in the parent.
 void libcapio_fork_prepare();

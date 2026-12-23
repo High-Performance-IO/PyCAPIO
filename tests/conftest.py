@@ -1,9 +1,16 @@
+import json
 import os
 import socket
 
 import pytest
 
-from utils import APP, WORKFLOW, is_capio_running, terminate_capio_servers
+from utils import APP, CAPIO_DIR, VARIANT, WORKFLOW, is_capio_running, terminate_capio_servers
+
+collect_ignore_glob = ["test_fs.py"]
+if VARIANT == "fs":
+    shared = ("test_fs.py", "test_stdlib.py")
+    collect_ignore_glob = [name for name in os.listdir(os.path.dirname(__file__))
+                           if name.startswith("test_") and name not in shared]
 
 # Exported by libcapio_init only when unset: clear them between tests, otherwise the workflow
 # and app names of a test leak into the following ones.
@@ -48,21 +55,36 @@ def force_cleanup():
 def capio():
     from pycapio.internals import pycapio_init
 
-    capio_dir = "/tmp"
-
     assert not is_capio_running()
     pycapio_init(
-        CAPIO_DIR=capio_dir,
+        CAPIO_DIR=CAPIO_DIR,
         CAPIO_WORKFLOW_NAME=WORKFLOW,
         CAPIO_APP_NAME=APP,
+        variant=VARIANT,
     )
     assert is_capio_running()
 
     try:
-        yield capio_dir
+        yield CAPIO_DIR
     finally:
         force_cleanup()
         assert not is_capio_running()
+
+
+@pytest.fixture
+def context(tmp_path):
+    """Run a function in a CapioContext, as the producer of all the files.
+
+    To any other application, CAPIO answers a stat of a missing file only once it is created.
+    """
+    from pycapio import CapioContext
+
+    config = tmp_path / "capio_cl.json"
+    config.write_text(json.dumps({
+        "name": WORKFLOW, "IO_Graph": [{"name": APP, "input_stream": [], "output_stream": ["*"]}]}))
+    return lambda func: CapioContext(capio_dir=CAPIO_DIR, app_name=APP, workflow_name=WORKFLOW,
+                                     capio_cl_configuration_file=str(config),
+                                     variant=VARIANT)(func)()
 
 
 @pytest.fixture(autouse=True)

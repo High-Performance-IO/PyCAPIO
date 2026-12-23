@@ -34,6 +34,9 @@ def main():
         CAPIO application name (default :data:`CAPIO_DEFAULT_APP_NAME`).
     ``--capio-cl``
         Path to a CAPIO-CL configuration file (default ``""``).
+    ``--variant``
+        Where the files of the CAPIO directory are: ``memory`` (default) or
+        ``fs``, on the file system. All the steps of a workflow use the same.
     ``script_path``
         Path to the Python script, package directory, or importable module to
         execute.
@@ -53,13 +56,16 @@ def main():
     parser.add_argument("--workflow-name", help="CAPIO workflow name", default=CAPIO_DEFAULT_WORKFLOW_NAME)
     parser.add_argument("--app-name", help="CAPIO app name", default=CAPIO_DEFAULT_APP_NAME)
     parser.add_argument("--capio-cl", help="CAPIO-CL config file path", default="")
+    parser.add_argument("--variant", choices=("memory", "fs"), default="memory",
+                        help="Keep CAPIO files in memory, or on the file system")
     parser.add_argument("script_path", help="Path to the Python module / script to run")
     parser.add_argument("script_args", nargs=argparse.REMAINDER, help="Args for the script")
 
     args = parser.parse_args()
 
     @CapioContext(capio_dir=args.capio_dir, workflow_name=args.workflow_name, app_name=args.app_name,
-                  teardown_server=True, capio_cl_configuration_file=args.capio_cl)
+                  teardown_server=True, capio_cl_configuration_file=args.capio_cl,
+                  variant=args.variant)
     def _pycapio_launcher():
         """Resolve and execute the user-provided target inside the context."""
         # Update sys.argv so the target script sees its own arguments
