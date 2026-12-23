@@ -31,18 +31,28 @@ Example:
                 return f.read()
 """
 
-import io
-import os
-from functools import wraps
-from os import path
-from typing import Any
-
 import atexit
 import builtins
+import errno
+import fcntl
+import io
+import os
+import posixpath
+from functools import wraps
+from typing import Any
 
 from ._pycapio import *
+from ._pycapio import _fd_path, _fork_child, _fork_parent, _fork_prepare
 
-__all__ = [name for name in globals() if not name.startswith("_")] + ["CapioContext"]
+# The child of any fork needs a CAPIO client of its own, and does not own the server
+os.register_at_fork(after_in_child=_fork_child)
+
+# PyCapioPath takes the place of os.path: the functions it does not implement are the original
+# ones, which reach CAPIO through the proxies of os
+for _name in vars(posixpath):
+    if not _name.startswith("__") and not hasattr(PyCapioPath, _name):
+        _value = getattr(posixpath, _name)
+        setattr(PyCapioPath, _name, staticmethod(_value) if callable(_value) else _value)
 
 
 def _dump_context() -> dict[str, Any]:
@@ -53,15 +63,7 @@ def _dump_context() -> dict[str, Any]:
         to the callable currently bound to it. This snapshot is used to
         restore the originals once a :func:`CapioContext` region exits.
     """
-    return {
-        "builtins.open": builtins.open,
-        "os.mkdir": os.mkdir,
-        "os.makedirs": os.makedirs,
-        "os.scandir": os.scandir,
-        "io.open": io.open,
-        "os.listdir": os.listdir,
-        "os.path": os.path,
-    }
+    return {name: getattr(module, name.split(".")[1]) for name, (module, _) in _PATCHES.items()}
 
 
 def _restore_context(context: dict[str, Any]):
@@ -70,29 +72,21 @@ def _restore_context(context: dict[str, Any]):
     Args:
         context: A snapshot previously produced by :func:`_dump_context`.
     """
-    builtins.open = context["builtins.open"]
-    os.mkdir = context["os.mkdir"]
-    os.makedirs = context["os.makedirs"]
-    os.scandir = context["os.scandir"]
-    io.open = context["io.open"]
-    os.listdir = context["os.listdir"]
-    os.path = context["os.path"]
+    for name, original in context.items():
+        setattr(_PATCHES[name][0], name.split(".")[1], original)
+
 
 def _patch_context():
     """Replace the built-in I/O callables with their CAPIO-aware proxies.
 
-    After this call, :func:`open`, :func:`os.mkdir`, :func:`os.makedirs`,
-    :func:`os.scandir`, :func:`io.open` and :func:`os.listdir` route through the
-    matching ``*_proxy`` function, and :data:`os.path` is swapped for the native
-    :class:`PyCapioPath` implementation.
+    After this call, :func:`open` and the functions of :mod:`os` listed in
+    ``_PATCHES`` route through the matching ``*_proxy`` function, and
+    :data:`os.path` is swapped for the native :class:`PyCapioPath`
+    implementation.
     """
-    builtins.open = open_proxy
-    os.mkdir = mkdir_proxy
-    os.makedirs = makedirs_proxy
-    os.scandir = scandir_proxy
-    io.open = open_proxy
-    os.listdir = listdir_proxy
-    os.path = PyCapioPath
+    for name, (module, proxy) in _PATCHES.items():
+        setattr(module, name.split(".")[1], proxy)
+
 
 py_capio_initialized = False
 """bool: ``True`` once :func:`pycapio_init` has run in this process.
@@ -102,12 +96,22 @@ CAPIO is initialised at most once per process; the first
 server.
 """
 
-_BUILTIN_STACK = _dump_context()
 
-_CAPIO_DIR: str | None = None
+def _is_capio(path, dir_fd=None) -> bool:
+    """Whether CAPIO handles ``path``, which may also be a descriptor."""
+    if isinstance(path, int):
+        return pycapio_is_capio_fd(path)
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return False
+    return pycapio_is_capio_path(path) if dir_fd is None else pycapio_is_capio_path(path, dir_fd)
 
 
-def scandir_proxy(path: str):
+def _given(**kwargs) -> dict[str, Any]:
+    """The keyword arguments that are not ``None``, the default of :mod:`os` for a ``dir_fd``."""
+    return {name: value for name, value in kwargs.items() if value is not None}
+
+
+def scandir_proxy(path="."):
     """CAPIO-aware replacement for :func:`os.scandir`.
 
     Args:
@@ -118,26 +122,41 @@ def scandir_proxy(path: str):
         active CAPIO directory, otherwise the result of the original
         :func:`os.scandir`.
     """
-    global _CAPIO_DIR
-    target_path = _BUILTIN_STACK["os.path"].abspath(path)
-    if _CAPIO_DIR and target_path.startswith(_CAPIO_DIR):
-        return PyCapioScandirWrapper(path)
+    if _is_capio(path):
+        return PyCapioScandirWrapper(_fd_path(path) if isinstance(path, int) else path)
     return _BUILTIN_STACK["os.scandir"](path)
+
+
+def _open_flags(mode: str) -> int:
+    """Translate the ``mode`` of :func:`open` into POSIX open flags."""
+    kinds = [kind for kind in "rwax" if kind in mode]
+    if len(kinds) != 1 or set(mode) - set("rwaxbt+") or len(set(mode)) != len(mode) \
+            or ("b" in mode and "t" in mode):
+        raise ValueError(f"invalid mode: {mode!r}")
+    kind = kinds[0]
+    flags = FILE_MODES["O_CLOEXEC"]
+    if "+" in mode:
+        flags |= FILE_MODES["O_RDWR"]
+    else:
+        flags |= FILE_MODES["O_RDONLY" if kind == "r" else "O_WRONLY"]
+    return flags | {
+        "r": 0,
+        "w": FILE_MODES["O_CREAT"] | FILE_MODES["O_TRUNC"],
+        "a": FILE_MODES["O_CREAT"] | FILE_MODES["O_APPEND"],
+        "x": FILE_MODES["O_CREAT"] | FILE_MODES["O_EXCL"],
+    }[kind]
+
 
 def open_proxy(*args, **kwargs):
     """CAPIO-aware replacement for the built-in :func:`open`.
 
-    The first positional argument is treated as the file path. The Python
-    ``mode`` string (``"r"``, ``"w+"``, ``"ab"``, ...) is translated into the
-    corresponding CAPIO open flags (see :data:`FILE_MODES`) before delegating to
-    :func:`pycapio_open`.
+    The Python ``mode`` string (``"r"``, ``"w+"``, ``"ab"``, ...) is translated
+    into the corresponding open flags (see :data:`FILE_MODES`) before delegating
+    to :func:`pycapio_open`. ``buffering``, ``encoding``, ``errors``, ``newline``
+    and ``opener`` have no effect on a CAPIO file: text is always UTF-8.
 
-    The original :func:`open` is used unchanged when any of the following hold:
-
-    * the first argument is not a path-like object;
-    * no CAPIO directory is active;
-    * the target path lies outside the CAPIO directory;
-    * the target path is the interactive ``.python_history`` file.
+    The original :func:`open` is used unchanged when the file is not a CAPIO
+    path, nor a CAPIO descriptor returned by :func:`os.open`.
 
     Args:
         *args: Positional arguments accepted by :func:`open`; ``args[0]`` is the
@@ -149,112 +168,289 @@ def open_proxy(*args, **kwargs):
         :class:`PyCapioTextIOWrapper` for text modes when the path is handled by
         CAPIO; otherwise a standard file object from the built-in :func:`open`.
     """
-    global _CAPIO_DIR
-
-    arg0 = args[0] if args else None
-    if not args or not isinstance(arg0, (str, bytes, os.PathLike)):
+    file = args[0] if args else kwargs.get("file")
+    if not _is_capio(file):
         return _BUILTIN_STACK["builtins.open"](*args, **kwargs)
 
-    target_path = _BUILTIN_STACK["os.path"].abspath(args[0])
-    if _CAPIO_DIR and (not target_path.startswith(_CAPIO_DIR) or ".python_history" in target_path):
-        return _BUILTIN_STACK["builtins.open"](*args, **kwargs)
-
-    flags_str = kwargs.get("mode", args[1] if len(args) > 1 else "r")
-
-    pycapio_flags = 0
-    if "+" in flags_str:
-        pycapio_flags |= FILE_MODES["O_RDWR"]
-        if "w" in flags_str:
-            pycapio_flags |= FILE_MODES["O_CREAT"]
-        if "a" in flags_str:
-            pycapio_flags |= FILE_MODES["O_APPEND"]
-    else:
-        if "w" in flags_str: pycapio_flags |= FILE_MODES["O_WRONLY"] | FILE_MODES["O_CREAT"]
-        if "a" in flags_str: pycapio_flags |= FILE_MODES["O_WRONLY"] | FILE_MODES["O_APPEND"]
-        if "r" in flags_str: pycapio_flags |= FILE_MODES["O_RDONLY"]
-
-    fd = pycapio_open(target_path, pycapio_flags, 0o777)
-    return PyCapioBinaryIOWrapper(fd) if "b" in flags_str else PyCapioTextIOWrapper(fd)
+    mode = kwargs.get("mode", args[1] if len(args) > 1 else "r")
+    flags = _open_flags(mode)
+    fd = file if isinstance(file, int) else pycapio_open(file, flags, 0o666)
+    return PyCapioBinaryIOWrapper(fd) if "b" in mode else PyCapioTextIOWrapper(fd)
 
 
-def mkdir_proxy(path_val, mode=0o777, *args, **kwargs):
+def mkdir_proxy(path_val, mode=0o777, *, dir_fd=None):
     """CAPIO-aware replacement for :func:`os.mkdir`.
 
     Args:
         path_val: Directory to create.
         mode: Permission bits applied to the new directory.
-        *args: Extra positional arguments forwarded to the original
-            :func:`os.mkdir` on the fallback path.
-        **kwargs: Extra keyword arguments forwarded to the original
-            :func:`os.mkdir` on the fallback path.
-
-    Returns:
-        The result of :func:`pycapio_mkdir` when ``path_val`` is inside the
-        active CAPIO directory, otherwise the result of the original
-        :func:`os.mkdir`.
+        dir_fd: Directory a relative ``path_val`` starts from.
     """
-    global _CAPIO_DIR
-
-    target_path = _BUILTIN_STACK["os.path"].abspath(path_val)
-    if _CAPIO_DIR and target_path.startswith(_CAPIO_DIR):
-        return pycapio_mkdir(target_path, mode)
-    else:
-        return _BUILTIN_STACK["os.mkdir"](path_val, mode, *args, **kwargs)
+    if _is_capio(path_val, dir_fd):
+        return pycapio_mkdir(path_val, mode, **_given(dir_fd=dir_fd))
+    return _BUILTIN_STACK["os.mkdir"](path_val, mode, dir_fd=dir_fd)
 
 
-def makedirs_proxy(path_val, mode=0o777, *args, **kwargs):
+def makedirs_proxy(path_val, mode=0o777, exist_ok=False):
     """CAPIO-aware replacement for :func:`os.makedirs`.
 
-    Note:
-        Inside the CAPIO directory the creation is delegated to
-        :func:`pycapio_mkdir`; intermediate directories are handled by the CAPIO
-        server rather than being created recursively in Python.
-
     Args:
-        path_val: Directory path to create.
+        path_val: Directory path to create, with its missing parents.
         mode: Permission bits applied to the new directory.
-        *args: Extra positional arguments forwarded to the original
-            :func:`os.makedirs` on the fallback path.
-        **kwargs: Extra keyword arguments forwarded to the original
-            :func:`os.makedirs` on the fallback path.
-
-    Returns:
-        The result of :func:`pycapio_mkdir` when ``path_val`` is inside the
-        active CAPIO directory, otherwise the result of the original
-        :func:`os.makedirs`.
+        exist_ok: Do not fail if the directory exists already.
     """
-    global _CAPIO_DIR
+    if not _is_capio(path_val):
+        return _BUILTIN_STACK["os.makedirs"](path_val, mode, exist_ok)
 
-    target_path = _BUILTIN_STACK["os.path"].abspath(path_val)
-    if _CAPIO_DIR and target_path.startswith(_CAPIO_DIR):
-        return pycapio_mkdir(target_path, mode)
-    else:
-        return _BUILTIN_STACK["os.makedirs"](path_val, mode, *args, **kwargs)
+    # The CAPIO directory itself may not exist on the file system, and always does for CAPIO
+    root = str(pycapio_get_capio_dir())
+    missing = []
+    target = PyCapioPath.realpath(os.fsdecode(path_val))
+    while target != root:
+        missing.append(target)
+        target = os.path.dirname(target)
+    for directory in reversed(missing):
+        try:
+            pycapio_mkdir(directory, mode if directory == missing[0] else 0o777)
+        except FileExistsError:
+            if directory == missing[0] and not exist_ok:
+                raise
+    if not missing and not exist_ok:
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path_val)
 
 
-def listdir_proxy(dirpath: str):
+def listdir_proxy(dirpath="."):
     """CAPIO-aware replacement for :func:`os.listdir`.
 
     Args:
         dirpath: Directory whose entries should be listed.
 
     Returns:
-        A list of entry names. Inside the CAPIO directory the names are gathered
-        by iterating a :class:`PyCapioScandirWrapper`; outside it the original
-        :func:`os.listdir` is used.
+        A list of entry names. Inside the CAPIO directory the names come from
+        :func:`pycapio_listdir`; outside it the original :func:`os.listdir` is
+        used.
     """
-    global _CAPIO_DIR
-
-    dirpath = _BUILTIN_STACK["os.path"].abspath(dirpath)
-
-    if _CAPIO_DIR and dirpath.startswith(_CAPIO_DIR):
-        directory_entries: list[str] = []
-        for f in PyCapioScandirWrapper(dirpath):
-            directory_entries.append(f.name)
-
-        return directory_entries
-
+    if dirpath is None:
+        dirpath = "."
+    if _is_capio(dirpath):
+        return pycapio_listdir(_fd_path(dirpath) if isinstance(dirpath, int) else dirpath)
     return _BUILTIN_STACK["os.listdir"](dirpath)
+
+
+def stat_proxy(path, *, dir_fd=None, follow_symlinks=True):
+    """CAPIO-aware replacement for :func:`os.stat`."""
+    if not _is_capio(path, dir_fd):
+        return _BUILTIN_STACK["os.stat"](path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+    if isinstance(path, int):
+        return pycapio_fstat(path)
+    return pycapio_stat(path, follow_symlinks=follow_symlinks, **_given(dir_fd=dir_fd))
+
+
+def lstat_proxy(path, *, dir_fd=None):
+    """CAPIO-aware replacement for :func:`os.lstat`."""
+    if _is_capio(path, dir_fd):
+        return pycapio_lstat(path, **_given(dir_fd=dir_fd))
+    return _BUILTIN_STACK["os.lstat"](path, dir_fd=dir_fd)
+
+
+def access_proxy(path, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
+    """CAPIO-aware replacement for :func:`os.access`."""
+    if _is_capio(path, dir_fd):
+        return pycapio_access(path, mode, **_given(dir_fd=dir_fd))
+    return _BUILTIN_STACK["os.access"](path, mode, dir_fd=dir_fd, effective_ids=effective_ids,
+                                       follow_symlinks=follow_symlinks)
+
+
+def chmod_proxy(path, mode, **kwargs):
+    """CAPIO-aware replacement for :func:`os.chmod`."""
+    dir_fd = kwargs.get("dir_fd")
+    if not _is_capio(path, dir_fd):
+        return _BUILTIN_STACK["os.chmod"](path, mode, **kwargs)
+    if isinstance(path, int):
+        return pycapio_fchmod(path, mode)
+    return pycapio_chmod(path, mode, **_given(dir_fd=dir_fd))
+
+
+def chown_proxy(path, uid, gid, *, dir_fd=None, follow_symlinks=True):
+    """CAPIO-aware replacement for :func:`os.chown`."""
+    if not _is_capio(path, dir_fd):
+        return _BUILTIN_STACK["os.chown"](path, uid, gid, dir_fd=dir_fd,
+                                          follow_symlinks=follow_symlinks)
+    if isinstance(path, int):
+        return pycapio_fchown(path, uid, gid)
+    return pycapio_chown(path, uid, gid, follow_symlinks=follow_symlinks, **_given(dir_fd=dir_fd))
+
+
+def rmdir_proxy(path, *, dir_fd=None):
+    """CAPIO-aware replacement for :func:`os.rmdir`."""
+    if _is_capio(path, dir_fd):
+        return pycapio_rmdir(path, **_given(dir_fd=dir_fd))
+    return _BUILTIN_STACK["os.rmdir"](path, dir_fd=dir_fd)
+
+
+def unlink_proxy(path, *, dir_fd=None):
+    """CAPIO-aware replacement for :func:`os.unlink` and :func:`os.remove`."""
+    if _is_capio(path, dir_fd):
+        return pycapio_unlink(path, **_given(dir_fd=dir_fd))
+    return _BUILTIN_STACK["os.unlink"](path, dir_fd=dir_fd)
+
+
+def rename_proxy(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+    """CAPIO-aware replacement for :func:`os.rename` and :func:`os.replace`.
+
+    A rename into or out of the CAPIO directory fails with ``EXDEV``, as between
+    two file systems: :func:`shutil.move` then copies the file.
+    """
+    if _is_capio(src, src_dir_fd) or _is_capio(dst, dst_dir_fd):
+        return pycapio_rename(src, dst, **_given(src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd))
+    return _BUILTIN_STACK["os.rename"](src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+
+def os_open_proxy(path, flags, mode=0o777, *, dir_fd=None):
+    """CAPIO-aware replacement for :func:`os.open`."""
+    if _is_capio(path, dir_fd):
+        # The descriptors that Python opens are not inheritable
+        return pycapio_open(path, flags | os.O_CLOEXEC, mode, **_given(dir_fd=dir_fd))
+    return _BUILTIN_STACK["os.open"](path, flags, mode, dir_fd=dir_fd)
+
+
+def dup_proxy(fd):
+    """CAPIO-aware replacement for :func:`os.dup`."""
+    if pycapio_is_capio_fd(fd):
+        return pycapio_fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 0)  # not inheritable, as in Python
+    return _BUILTIN_STACK["os.dup"](fd)
+
+
+def dup2_proxy(fd, fd2, inheritable=True):
+    """CAPIO-aware replacement for :func:`os.dup2`."""
+    if pycapio_is_capio_fd(fd) or pycapio_is_capio_fd(fd2):
+        return pycapio_dup2(fd, fd2, inheritable)
+    return _BUILTIN_STACK["os.dup2"](fd, fd2, inheritable)
+
+
+def sendfile_proxy(out_fd, in_fd, offset, count, *args, **kwargs):
+    """CAPIO-aware replacement for :func:`os.sendfile`."""
+    if pycapio_is_capio_fd(out_fd) or pycapio_is_capio_fd(in_fd):
+        return pycapio_sendfile(out_fd, in_fd, offset, count)
+    return _BUILTIN_STACK["os.sendfile"](out_fd, in_fd, offset, count, *args, **kwargs)
+
+
+def copy_file_range_proxy(src, dst, count, offset_src=None, offset_dst=None):
+    """CAPIO-aware replacement for :func:`os.copy_file_range`."""
+    if pycapio_is_capio_fd(src) or pycapio_is_capio_fd(dst):
+        return pycapio_copy_file_range(src, dst, count, offset_src, offset_dst)
+    return _BUILTIN_STACK["os.copy_file_range"](src, dst, count, offset_src, offset_dst)
+
+
+def _descriptor_proxy(name: str, native):
+    """Make the proxy of a function of :mod:`os` whose first argument is a descriptor."""
+
+    def proxy(fd, *args, **kwargs):
+        if isinstance(fd, int) and pycapio_is_capio_fd(fd):
+            return native(fd, *args, **kwargs)
+        return _BUILTIN_STACK[name](fd, *args, **kwargs)
+
+    proxy.__name__ = proxy.__qualname__ = name.split(".")[1] + "_proxy"
+    proxy.__doc__ = f"CAPIO-aware replacement for :func:`{name}`."
+    return proxy
+
+
+def _fsync(fd):
+    pycapio_flush()
+
+
+def _isatty(fd):
+    return False
+
+
+def fork_proxy():
+    """CAPIO-aware replacement for :func:`os.fork`: the child inherits the CAPIO descriptors."""
+    _fork_prepare()
+    pid = -1
+    try:
+        pid = _BUILTIN_STACK["os.fork"]()
+    finally:
+        if pid != 0:
+            _fork_parent(pid)
+    return pid
+
+
+def _exit_proxy(status):
+    """CAPIO-aware replacement for :func:`os._exit`, which skips the teardown of PyCAPIO."""
+    pycapio_teardown()
+    _BUILTIN_STACK["os._exit"](status)
+
+
+def _make_patches() -> dict[str, tuple[Any, Any]]:
+    """The built-in callables to replace: dotted name -> (module, proxy)."""
+    patches = {
+        "builtins.open": (builtins, open_proxy),
+        "io.open": (io, open_proxy),
+        "os.path": (os, PyCapioPath),
+        "os._exit": (os, _exit_proxy),
+        "os.access": (os, access_proxy),
+        "os.chdir": (os, _path_or_descriptor_chdir),
+        "os.chmod": (os, chmod_proxy),
+        "os.chown": (os, chown_proxy),
+        "os.copy_file_range": (os, copy_file_range_proxy),
+        "os.dup": (os, dup_proxy),
+        "os.dup2": (os, dup2_proxy),
+        "os.fork": (os, fork_proxy),
+        "os.getcwd": (os, pycapio_getcwd),
+        "os.listdir": (os, listdir_proxy),
+        "os.lstat": (os, lstat_proxy),
+        "os.makedirs": (os, makedirs_proxy),
+        "os.mkdir": (os, mkdir_proxy),
+        "os.open": (os, os_open_proxy),
+        "os.remove": (os, unlink_proxy),
+        "os.rename": (os, rename_proxy),
+        "os.replace": (os, rename_proxy),
+        "os.rmdir": (os, rmdir_proxy),
+        "os.scandir": (os, scandir_proxy),
+        "os.sendfile": (os, sendfile_proxy),
+        "os.stat": (os, stat_proxy),
+        "os.umask": (os, pycapio_umask),
+        "os.unlink": (os, unlink_proxy),
+    }
+    for name, native in {
+        "os.close": pycapio_close,
+        "os.fchdir": pycapio_fchdir,
+        "os.fchmod": pycapio_fchmod,
+        "os.fchown": pycapio_fchown,
+        "os.fdatasync": _fsync,
+        "os.fstat": pycapio_fstat,
+        "os.fsync": _fsync,
+        "os.isatty": _isatty,
+        "os.lseek": pycapio_lseek,
+        "os.pread": pycapio_pread,
+        "os.preadv": pycapio_preadv,
+        "os.read": pycapio_read,
+        "os.readv": pycapio_readv,
+        "os.write": pycapio_write,
+        "os.writev": pycapio_writev,
+    }.items():
+        patches[name] = (os, _descriptor_proxy(name, native))
+    # Python may be built without some of them
+    return {name: patch for name, patch in patches.items()
+            if hasattr(patch[0], name.split(".")[1])}
+
+
+def _path_or_descriptor_chdir(path):
+    """CAPIO-aware replacement for :func:`os.chdir`.
+
+    It goes through CAPIO also outside the CAPIO directory, to leave it.
+    """
+    return pycapio_fchdir(path) if isinstance(path, int) else pycapio_chdir(path)
+
+
+_PATCHES = _make_patches()
+
+_BUILTIN_STACK = _dump_context()
+
+__all__ = [name for name in globals() if not name.startswith("_")
+           and name not in ("atexit", "builtins", "errno", "fcntl", "io", "os", "posixpath", "wraps",
+                            "Any")] \
+          + ["CapioContext"]
 
 
 def CapioContext(*,
@@ -264,7 +460,7 @@ def CapioContext(*,
                  silent=True,
                  server_exec_path="capio_server",
                  capio_cl_configuration_file="",
-                 await_server_timeout_seconds=2,
+                 await_server_timeout_seconds=10,
                  teardown_server=True
                  ):
     """Decorator factory that runs a function with CAPIO interception enabled.
@@ -292,7 +488,7 @@ def CapioContext(*,
         capio_cl_configuration_file: Optional path to a CAPIO-CL configuration
             file. Empty string means no configuration file.
         await_server_timeout_seconds: How long to wait for the CAPIO server to
-            become ready before giving up. Defaults to ``2``.
+            become ready before giving up. Defaults to ``10``.
         teardown_server: When ``True`` (default) the CAPIO server is torn down at
             process exit.
 
@@ -314,10 +510,8 @@ def CapioContext(*,
             os.environ["SILENT"] = "ON" if silent else "OFF"
 
             global py_capio_initialized
-            global _CAPIO_DIR
             if not py_capio_initialized:
-                _CAPIO_DIR = _BUILTIN_STACK["os.path"].abspath(capio_dir)
-                pycapio_init(CAPIO_DIR=_CAPIO_DIR,
+                pycapio_init(CAPIO_DIR=capio_dir,
                              CAPIO_WORKFLOW_NAME=workflow_name,
                              CAPIO_APP_NAME=app_name,
                              capio_server_exec_path=server_exec_path,

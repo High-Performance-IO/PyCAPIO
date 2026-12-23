@@ -7,7 +7,7 @@ Before installing PyCAPIO, ensure your system meets the following requirements:
 | Dependency      | Minimum version / notes                                |
 | --------------- | ------------------------------------------------------ |
 | **Python**      | ≥ 3.10 (including development libraries / headers)      |
-| **MPI**         | A working MPI implementation (e.g. OpenMPI, MPICH)      |
+| **MPI**         | Optional (e.g. OpenMPI, MPICH)                          |
 | **Build tools** | CMake and GCC                                          |
 
 At compile time, [CAPIO](https://github.com/High-Performance-IO/capio) is also

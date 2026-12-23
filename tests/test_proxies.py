@@ -1,8 +1,10 @@
+import os
+
+import pytest
+
 from pycapio.internals import *
-import pycapio
 
 CAPIO_DIR = "/tmp"
-pycapio._CAPIO_DIR = CAPIO_DIR
 
 from pycapio import (
     mkdir_proxy,
@@ -17,7 +19,7 @@ from utils import *
 
 def test_mkdir_proxy():
     assert not is_capio_running()
-    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME="test", CAPIO_APP_NAME="test")
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
 
     mkdir_proxy("./test_directory")
@@ -31,22 +33,23 @@ def test_mkdir_proxy():
     kill_capio_server()
     assert not is_capio_running()
 
-#def test_makedirs_proxy():
-#    assert not is_capio_running()
-#    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME="test", CAPIO_APP_NAME="test")
-#    assert is_capio_running()
 
-#    makedirs_proxy(f"{CAPIO_DIR}/test_directory/test1/test2/test3")
-#    assert not os.path.exists(f"{CAPIO_DIR}/test_directory/test1/test2/test3")
+def test_makedirs_proxy():
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
 
-#    pycapio_teardown()
-#    kill_capio_server()
-#    assert not is_capio_running()
+    path = f"{CAPIO_DIR}/test_directory/test1/test2/test3"
+    makedirs_proxy(path)
+    assert PyCapioPath.isdir(path)
+    assert PyCapioPath.isdir(f"{CAPIO_DIR}/test_directory/test1")
+    assert not os.path.exists(f"{CAPIO_DIR}/test_directory")
+    makedirs_proxy(path, exist_ok=True)
+    with pytest.raises(FileExistsError):
+        makedirs_proxy(path)
 
 
 def test_dir_proxies():
     assert not is_capio_running()
-    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME="test", CAPIO_APP_NAME="test")
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
 
     FILES = [

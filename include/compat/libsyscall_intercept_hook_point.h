@@ -2,16 +2,16 @@
  * @file libsyscall_intercept_hook_point.h
  * @brief Stand-in for the syscall_intercept header, used when building PyCAPIO.
  *
- * Since the CALF logger refactor (CAPIO#239) the CAPIO POSIX headers are only meant to be
- * compiled with @c __CAPIO_POSIX defined, which includes <libsyscall_intercept_hook_point.h>.
+ * The classes of CAPIO's posix component include <libsyscall_intercept_hook_point.h>.
  * PyCAPIO calls the POSIX handlers directly and never hooks system calls, so it does not link
- * syscall_intercept: this header provides the two symbols the handlers use, with the same
+ * syscall_intercept: this header provides the symbols they use, with the same
  * semantics as the real library.
  */
 #ifndef PYCAPIO_COMPAT_LIBSYSCALL_INTERCEPT_HOOK_POINT_H
 #define PYCAPIO_COMPAT_LIBSYSCALL_INTERCEPT_HOOK_POINT_H
 
 #include <cerrno>
+#include <cstdarg>
 #include <type_traits>
 
 #include <sys/syscall.h>
@@ -38,6 +38,19 @@ template <typename T> inline long syscall_arg(T value) {
 template <typename... Args> inline long syscall_no_intercept(long syscall_number, Args... args) {
     const long result = ::syscall(syscall_number, syscall_arg(args)...);
     return result == -1 ? -errno : result;
+}
+
+/// @brief The same, as the C variadic function that CALF's logger keeps a pointer to.
+inline long syscall_no_intercept(long syscall_number, ...) {
+    va_list list;
+    va_start(list, syscall_number);
+    long args[6];
+    for (long &arg : args) {
+        arg = va_arg(list, long);
+    }
+    va_end(list);
+    return syscall_no_intercept(syscall_number, args[0], args[1], args[2], args[3], args[4],
+                                args[5]);
 }
 
 } // namespace pycapio::compat

@@ -4,10 +4,10 @@
     {
       "name" : "writer",
       "input_stream" : [],
-      "output_stream" : ["/tmp/test.dat"],
+      "output_stream" : ["test.dat"],
       "streaming" : [
         {
-          "name" : ["/tmp/test.dat"],
+          "name" : ["test.dat"],
           "committed" : "on_close:1",
           "mode" : "no_update"
         }
@@ -15,7 +15,7 @@
     },
     {
       "name" : "reader",
-      "input_stream" : ["/tmp/test.dat"],
+      "input_stream" : ["test.dat"],
       "output_stream" : [],
       "streaming" : []
     }

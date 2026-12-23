@@ -17,7 +17,7 @@ Before installing PyCAPIO, ensure your system meets the following requirements:
 | Dependency      | Minimum Version / Notes                              |
 |:----------------|:-----------------------------------------------------|
 | **Python**      | $\ge$ 3.10 (including development libraries/headers) |
-| **MPI**         | A working MPI implementation (e.g., OpenMPI, MPICH)  |
+| **MPI**         | Optional (e.g., OpenMPI, MPICH)                      |
 | **Build Tools** | CMake & GCC compilers                                |
 
 At Compile time, [CAPIO](https://github.com/High-Performance-IO/capio) is also fetched and compiled from source.
@@ -78,12 +78,21 @@ pip install .
    from pycapio.internals import *
    ```
    This will import all the necessary methods and classes that can be used to develop custom IO modules which will
-   interface directly with the CAPIO server.
+   interface directly with the CAPIO server. There is a `pycapio_*` function for each system call that CAPIO handles
+   (`pycapio_open`, `pycapio_read`, `pycapio_stat`, `pycapio_rename`, ...), with the arguments of its namesake in `os`.
 
 # Important Notes
 
 > [!IMPORTANT]
 > PyCAPIO natively intercepts I/O operations that use Python's built-in methods. If your script relies on external libraries compiled into shared objects (.so files), please bypass Python-level interception and use the standard LD_PRELOAD approach for CAPIO instead.
+
+> [!NOTE]
+> - The names in a CAPIO-CL configuration file start from `CAPIO_DIR`: `data.txt` and `/data.txt` are both
+>   `CAPIO_DIR/data.txt`.
+> - As with CAPIO itself, `open`, `os.stat` and `os.path.exists` on a file that does not exist yet wait until it is
+>   created, unless the CAPIO-CL configuration names the application as a producer of the file.
+> - A process uses one CAPIO directory, workflow and application name. Its threads share one CAPIO client: while one of
+>   them waits for data, the CAPIO calls of the others wait too. Use separate processes for a producer and a consumer.
 
 # Team
 

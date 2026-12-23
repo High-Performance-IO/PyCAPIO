@@ -11,8 +11,7 @@ CAPIO-aware proxy functions that replace Python's built-in I/O entry points.
    :undoc-members:
    :show-inheritance:
    :exclude-members: PyCapioPath, PyCapioTextIOWrapper, PyCapioBinaryIOWrapper,
-       PyCapioScandirWrapper, DirEntry, FILE_MODES, pycapio_init,
-       pycapio_teardown, pycapio_open, pycapio_mkdir, pycapio_get_capio_dir
+       PyCapioScandirWrapper, DirEntry, FILE_MODES, PyCAPIOException
 ```
 
 ## Command-line launcher

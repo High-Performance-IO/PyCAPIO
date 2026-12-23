@@ -1,85 +1,110 @@
-#include <cerrno>
-#include <chrono>
-#include <filesystem>
-#include <sys/stat.h>
-
 #include "OsPath.hpp"
+
+#include <cerrno>
+#include <climits>
+#include <filesystem>
+#include <optional>
+
+#include <sys/stat.h>
+#include <sys/syscall.h>
+
 #include "libcapio.hpp"
 
-// Note: Ensure that the header defining 'libcapio_stat' is included here
-// or in your build environment. e.g., #include "libcapio.h"
-
-bool OsPath::exists(const std::string &path) {
-    struct stat statbuf{};
-    if (libcapio_stat(path.c_str(), &statbuf) == -1 && errno == ENOENT) {
-        return false;
+namespace {
+/// The metadata of @p path, nothing if it does not exist
+std::optional<struct stat> find(const std::filesystem::path &path) {
+    struct stat info{};
+    const long result = libcapio_stat(path, &info);
+    if (result == -ENOENT || result == -ENOTDIR) {
+        return {};
     }
-    return true;
-}
-
-bool OsPath::isfile(const std::string &path) {
-    struct stat statbuf{};
-    if (libcapio_stat(path.c_str(), &statbuf) == -1 && errno == ENOENT) {
-        return false;
+    if (result < 0) {
+        throw CapioOsError(static_cast<int>(-result), path);
     }
-    return (statbuf.st_mode & S_IFMT) == S_IFREG;
+    return info;
 }
 
-bool OsPath::isdir(const std::string &path) { return !isfile(path); }
-
-uintmax_t OsPath::getsize(const std::string &path) {
-    struct stat statbuf{};
-    if (libcapio_stat(path.c_str(), &statbuf) == -1 && errno == ENOENT) {
-        return 0;
+struct stat metadata(const std::filesystem::path &path) {
+    const auto info = find(path);
+    if (!info) {
+        throw CapioOsError(ENOENT, path);
     }
-    return statbuf.st_size;
+    return *info;
+}
+} // namespace
+
+bool OsPath::exists(const std::filesystem::path &path) { return find(path).has_value(); }
+
+bool OsPath::isfile(const std::filesystem::path &path) {
+    const auto info = find(path);
+    return info && S_ISREG(info->st_mode);
 }
 
-std::string OsPath::basename(const std::string &path) {
-    return std::filesystem::path(path).filename().string();
+bool OsPath::isdir(const std::filesystem::path &path) {
+    const auto info = find(path);
+    return info && S_ISDIR(info->st_mode);
 }
 
-std::string OsPath::dirname(const std::string &path) {
-    return std::filesystem::path(path).parent_path().string();
+uintmax_t OsPath::getsize(const std::filesystem::path &path) { return metadata(path).st_size; }
+
+std::string OsPath::basename(const std::filesystem::path &path) { return path.filename().string(); }
+
+std::string OsPath::dirname(const std::filesystem::path &path) {
+    return path.parent_path().string();
 }
 
-std::string OsPath::abspath(const std::string &path) {
-    return std::filesystem::absolute(path).string();
+std::string OsPath::abspath(const std::filesystem::path &path) {
+    std::filesystem::path absolute = path;
+    if (!path.is_absolute()) {
+        std::string directory(PATH_MAX, '\0'); // may be a CAPIO one, which the kernel does not know
+        const long result = libcapio_syscall(SYS_getcwd, reinterpret_cast<long>(directory.data()),
+                                             static_cast<long>(directory.size()));
+        if (result < 0) {
+            throw CapioOsError(static_cast<int>(-result));
+        }
+        absolute = std::filesystem::path(directory.c_str()) / path;
+    }
+    std::string normal = absolute.lexically_normal().string();
+    while (normal.size() > 1 && normal.back() == '/') {
+        normal.pop_back();
+    }
+    return normal;
 }
 
-std::pair<std::string, std::string> OsPath::splitext(const std::string &path) {
-    std::filesystem::path p(path);
-    return {p.stem().string(), p.extension().string()};
+std::pair<std::string, std::string> OsPath::splitext(const std::filesystem::path &path) {
+    return {path.stem().string(), path.extension().string()};
 }
 
-bool OsPath::isabs(const std::string &p) { return std::filesystem::path(p).is_absolute(); }
+bool OsPath::isabs(const std::filesystem::path &p) { return p.is_absolute(); }
 
-std::string OsPath::normpath(const std::string &p) {
-    return std::filesystem::path(p).lexically_normal().string();
+std::string OsPath::normpath(const std::filesystem::path &p) {
+    return p.lexically_normal().string();
 }
 
-std::string OsPath::relpath(const std::string &path, const std::string &start) {
+std::string OsPath::relpath(const std::filesystem::path &path, const std::filesystem::path &start) {
     return std::filesystem::relative(path, start).string();
 }
 
-double OsPath::getmtime(const std::string &path) {
-    auto ftime = std::filesystem::last_write_time(path);
-    auto sctp  = std::chrono::time_point_cast<std::chrono::seconds>(ftime);
-    return static_cast<double>(sctp.time_since_epoch().count());
+double OsPath::getmtime(const std::filesystem::path &path) {
+    const auto info = metadata(path);
+    return static_cast<double>(info.st_mtim.tv_sec) + 1e-9 * info.st_mtim.tv_nsec;
 }
 
-bool OsPath::samefile(const std::string &p1, const std::string &p2) {
-    return std::filesystem::equivalent(p1, p2);
+bool OsPath::samefile(const std::filesystem::path &p1, const std::filesystem::path &p2) {
+    const auto first = metadata(p1), second = metadata(p2);
+    return first.st_dev == second.st_dev && first.st_ino == second.st_ino;
 }
 
-std::pair<std::string, std::string> OsPath::split(const std::string &p) {
-    std::filesystem::path path(p);
-    return {path.parent_path().string(), path.filename().string()};
+std::pair<std::string, std::string> OsPath::split(const std::filesystem::path &p) {
+    return {p.parent_path().string(), p.filename().string()};
 }
 
-std::string OsPath::normcase(const std::string &p) { return p; }
+std::string OsPath::normcase(const std::filesystem::path &p) { return p.string(); }
 
-std::string OsPath::realpath(const std::string &path) {
+std::string OsPath::realpath(const std::filesystem::path &path) {
+    if (libcapio_is_capio_path(path)) { // a CAPIO path has no symbolic links
+        return libcapio_resolve(path);
+    }
     try {
         return std::filesystem::canonical(path).string();
     } catch (const std::filesystem::filesystem_error &) {
@@ -87,16 +112,16 @@ std::string OsPath::realpath(const std::string &path) {
     }
 }
 
-std::string OsPath::join(const std::string &path1, const std::string &path2) {
+std::string OsPath::join(const std::filesystem::path &path1, const std::filesystem::path &path2) {
     if (path1.empty() && path2.empty()) {
         return "";
     }
     if (path1.empty() && !path2.empty()) {
-        return path2;
+        return path2.string();
     }
     if (path2.empty() && !path1.empty()) {
-        return path1;
+        return path1.string();
     }
 
-    return (std::filesystem::path(path1) / path2).string();
+    return (path1 / path2).string();
 }

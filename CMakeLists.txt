@@ -11,10 +11,12 @@ include(GNUInstallDirs)
 
 option(CAPIO_LOG "Enable log capabilities within the CAPIO communication queues and libcapio adapter" OFF)
 
-set(CAPIO_RELEASE_TAG "master" CACHE STRING "Default CAPIO tag used to compile PyCAPIO.")
+set(CAPIO_RELEASE_TAG "02c6da80ea54965372abf13765abed7ac7633712" CACHE STRING "Default CAPIO tag used to compile PyCAPIO.")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -27,11 +29,6 @@ FetchContent_Declare(
         GIT_REPOSITORY https://github.com/pybind/pybind11.git
         GIT_TAG v3.0.1
 )
-
-if (${CMAKE_BUILD_TYPE} STREQUAL "Debug")
-    message(STATUS "Enabling CAPIO Logger")
-    add_compile_definitions(CAPIO_LOG)
-endif ()
 
 message(STATUS "Using CAPIO on tag ${CAPIO_RELEASE_TAG}")
 
@@ -59,46 +56,59 @@ install(
         RUNTIME DESTINATION ${CAPIO_INSTALL_DIR}
 )
 ########################
+# CAPIO CLIENT
+########################
+
+# The classes of CAPIO's posix component, compiled as they are. Not its libcapio_posix.cpp, which
+# hooks the system calls of the process: PyCAPIO calls the handlers itself (src/libcapio.cpp), and
+# include/compat stands in for syscall_intercept.
+file(GLOB CAPIO_CLIENT_SOURCES CONFIGURE_DEPENDS "${capio_SOURCE_DIR}/capio/posix/src/*.cpp")
+if (NOT CAPIO_CLIENT_SOURCES)
+    message(FATAL_ERROR "CAPIO ${CAPIO_RELEASE_TAG} is too old: PyCAPIO needs the handler classes of its posix component")
+endif ()
+
+# Definitions that CAPIO makes for its own directory (e.g. CAPIO_SYSCALL_TABLE_SIZE)
+get_directory_property(CAPIO_DEFINITIONS DIRECTORY "${capio_SOURCE_DIR}" COMPILE_DEFINITIONS)
+
+set(PYCAPIO_LOG_ENABLED FALSE)
+if (CAPIO_LOG AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(PYCAPIO_LOG_ENABLED TRUE)
+endif ()
+
+# The settings that the CAPIO client and the code that includes its headers must share
+function(pycapio_configure_target TARGET_NAME)
+    target_compile_definitions(${TARGET_NAME} PRIVATE
+            ${CAPIO_DEFINITIONS}
+            __CAPIO_POSIX
+            CAPIO_MEM_STREAM=1
+    )
+    target_include_directories(${TARGET_NAME} PRIVATE
+            ${CMAKE_SOURCE_DIR}/include
+            ${CMAKE_SOURCE_DIR}/include/compat
+    )
+    target_include_directories(${TARGET_NAME} SYSTEM PRIVATE
+            ${capio_SOURCE_DIR}/capio
+            ${capio_SOURCE_DIR}/capio/posix
+    )
+    calf_enable_log(${TARGET_NAME} ${PYCAPIO_LOG_ENABLED})
+    calf_set_component(${TARGET_NAME} "pycapio")
+    calf_set_default_log_dir(${TARGET_NAME} "./capio_logs")
+endfunction()
+
+add_library(pycapio_client OBJECT ${CAPIO_CLIENT_SOURCES})
+pycapio_configure_target(pycapio_client)
+
+########################
 # PYBIND11 TARGET
 ########################
 
-file(GLOB PYCAPIO_SOURCES "${CMAKE_SOURCE_DIR}/src/*.cpp")
+file(GLOB PYCAPIO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
 
-pybind11_add_module(_pycapio ${PYCAPIO_SOURCES})
-
-# Older CAPIO releases (before the CALF logger refactor, CAPIO#239) kept server_println.hpp in the
-# server tree only, while the posix headers included it: copy it over for those releases only.
-set(_capio_server_println "${capio_SOURCE_DIR}/capio/server/include/utils/server_println.hpp")
-if (EXISTS "${_capio_server_println}")
-    file(COPY "${_capio_server_println}" DESTINATION "${capio_SOURCE_DIR}/capio/posix/utils/")
-    message(WARNING "WARN: patch for server_println.hpp copied to posix has been applied!")
-else ()
-    # Newer CAPIO releases log through CALF, and their posix headers expect __CAPIO_POSIX to be
-    # defined (logger selection, syscall_intercept primitives). Build the bindings like CAPIO
-    # builds its posix library, with include/compat standing in for syscall_intercept, which
-    # PyCAPIO does not need since it calls the handlers directly instead of hooking syscalls.
-    target_compile_definitions(_pycapio PRIVATE __CAPIO_POSIX)
-    target_include_directories(_pycapio PRIVATE ${CMAKE_SOURCE_DIR}/include/compat)
-
-    set(_pycapio_log_enabled FALSE)
-    if (CAPIO_LOG AND CMAKE_BUILD_TYPE STREQUAL "Debug")
-        set(_pycapio_log_enabled TRUE)
-    endif ()
-    calf_enable_log(_pycapio ${_pycapio_log_enabled})
-    calf_set_component(_pycapio "pycapio")
-    calf_set_default_log_dir(_pycapio "./capio_logs")
-endif ()
-
-target_compile_definitions(_pycapio PRIVATE PYCAPIO_BINDINGS)
-target_compile_definitions(_pycapio PRIVATE CAPIO_VERSION="${CMAKE_PROJECT_VERSION}")
+pybind11_add_module(_pycapio ${PYCAPIO_SOURCES} $<TARGET_OBJECTS:pycapio_client>)
+pycapio_configure_target(_pycapio)
+target_link_libraries(_pycapio PRIVATE rt)
 
 message(STATUS "CAPIO_PREFIX = ${capio_SOURCE_DIR}")
-
-target_include_directories(_pycapio PRIVATE
-        ${capio_SOURCE_DIR}/capio
-        ${capio_SOURCE_DIR}/capio/posix
-        ${CMAKE_SOURCE_DIR}/include
-)
 
 target_compile_options(
         _pycapio

@@ -4,14 +4,16 @@ from pathlib import Path
 
 import psutil
 
-# Workflow names used by the test suite; only shared memory segments of these workflows are
-# inspected, so that other CAPIO workflows running on the same machine do not affect the tests.
-TEST_WORKFLOWS = ("test", "ctx_wf")
+# Names used by the test suite. CAPIO reads them once for each process, so all the tests share them.
+# The workflow is of this process only: other ones, also of another run of the tests on the same
+# machine, do not affect the tests, which inspect only the shared memory of their own.
+WORKFLOW = f"pycapio_test_{os.getpid()}"
+APP = "test"
 
 
 def _is_test_workflow_segment(name: str) -> bool:
     name = name.removeprefix("sem.")
-    return any(name == wf or name.startswith(wf + "_") for wf in TEST_WORKFLOWS)
+    return name == WORKFLOW or name.startswith(WORKFLOW + "_")
 
 
 def check_shm_cleaned():

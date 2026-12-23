@@ -40,4 +40,4 @@ QUIET                  = YES
 WARN_IF_UNDOCUMENTED   = NO
 
 # The CAPIO headers pulled in transitively are not part of our public API.
-EXCLUDE_PATTERNS       = */common/* */_libcapio_impl.hpp
+EXCLUDE_PATTERNS       = */common/*

@@ -4,6 +4,7 @@ import os
 
 import pycapio
 from pycapio import CapioContext, PyCapioPath
+from utils import APP, WORKFLOW
 
 
 def test_capio_context_patches_restores_and_streams():
@@ -17,7 +18,7 @@ def test_capio_context_patches_restores_and_streams():
 
     seen = {}
 
-    @CapioContext(capio_dir="/tmp", app_name="ctx", workflow_name="ctx_wf")
+    @CapioContext(capio_dir="/tmp", app_name=APP, workflow_name=WORKFLOW)
     def do_io():
         seen["builtins.open"] = builtins.open
         seen["os.mkdir"] = os.mkdir
@@ -52,4 +53,3 @@ def test_capio_context_patches_restores_and_streams():
     assert io.open is original_seen["io.open"]
     assert os.listdir is original_seen["os.listdir"]
     assert os.path is original_seen["os.path"]
-

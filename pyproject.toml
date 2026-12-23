@@ -38,7 +38,7 @@ cmake.version = ">=3.15"
 wheel.packages = ["pycapio"]
 
 [tool.scikit-build.cmake.define]
-CAPIO_RELEASE_TAG = "f1e9114df1a983978f72dc2ae1802eb2df38a8ab"
+CAPIO_RELEASE_TAG = "02c6da80ea54965372abf13765abed7ac7633712"
 CMAKE_BUILD_TYPE = "Release"
 CAPIO_LOG = "OFF"
 CAPIO_BUILD_POSIX = "OFF"
