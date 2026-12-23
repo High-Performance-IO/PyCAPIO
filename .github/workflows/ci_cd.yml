@@ -60,6 +60,17 @@ jobs:
             --cov-report=xml \
             --cov-report=term-missing
 
+      - name: Run the tests of the file system variant
+        working-directory: tests
+        env:
+          PYCAPIO_TEST_VARIANT: fs
+        run: |
+          pytest -v \
+            --cov=pycapio \
+            --cov-append \
+            --cov-report=xml \
+            --cov-report=term-missing
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
         with:

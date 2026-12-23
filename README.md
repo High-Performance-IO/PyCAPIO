@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/High-Performance-IO/PyCAPIO/main/media/pycapio-logo.svg" alt="PyCAPIO logo" width="160">
+
 # PyCAPIO
 
 [![CI Tests](https://img.shields.io/github/actions/workflow/status/High-Performance-IO/PyCAPIO/ci_cd.yml?logo=githubactions&label=CI%20Tests)](https://github.com/High-Performance-IO/PyCAPIO/actions)
@@ -10,7 +12,7 @@ PyCAPIO works by monkey patching built-in IO methods and classes, interfacing th
 
 ## Installation
 
-PyCAPIO needs Python 3.10 or later and an MPI implementation, such as OpenMPI or MPICH.
+PyCAPIO needs Python 3.10 or later.
 
 ```bash
 pip install pycapio
@@ -39,14 +41,17 @@ def read(path):
 data = read("example.txt")
 ```
 
+The files of the CAPIO directory stay in the memory of the CAPIO server. With `--variant fs`, or `variant="fs"` in
+`CapioContext`, they are in the directory itself. All the applications of a workflow must use the same variant.
+
 > [!IMPORTANT]
 > PyCAPIO intercepts the I/O that uses Python's built-in methods. For a script that relies on external libraries compiled
 > into shared objects (`.so` files), use the `LD_PRELOAD` approach of CAPIO instead.
 
 ## Documentation
 
-- [User guide](https://capio.hpc4ai.it/docs/pycapio_user.html): installation, build from source and usage
-- [Developer guide](https://capio.hpc4ai.it/docs/pycapio_developer.html): native layer and source code reference
+- [User guide](https://capio.hpc4ai.it/docs/pycapio/pycapio_user.html): installation, build from source, usage and the two variants
+- [Developer guide](https://capio.hpc4ai.it/docs/pycapio/pycapio_developer.html): native layer and source code reference
 
 The pages are in [capio-tools](https://github.com/High-Performance-IO/capio-tools/tree/master/manual/pycapio).
 

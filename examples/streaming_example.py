@@ -9,7 +9,8 @@ def test_streaming():
     from pycapio import CapioContext
     from py_capio_cl.decorators import CapioCLRule
 
-    @CapioCLRule(path=file_path, committed="on_close", fire="no_update")
+    # CAPIO-CL names a file from the CAPIO directory, which is /tmp here
+    @CapioCLRule(path="/test.dat", committed="on_close", fire="no_update")
     @CapioContext(app_name="writer", capio_dir="/tmp", workflow_name="libcapio_example", silent=False)
     def test_write_1gb():
         with open(file_path, "w") as f:
