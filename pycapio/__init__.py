@@ -37,6 +37,7 @@ import errno
 import fcntl
 import io
 import os
+import pathlib
 import posixpath
 from functools import wraps
 from typing import Any
@@ -175,7 +176,9 @@ def open_proxy(*args, **kwargs):
     mode = kwargs.get("mode", args[1] if len(args) > 1 else "r")
     flags = _open_flags(mode)
     fd = file if isinstance(file, int) else pycapio_open(file, flags, 0o666)
-    return PyCapioBinaryIOWrapper(fd) if "b" in mode else PyCapioTextIOWrapper(fd)
+    wrapper = PyCapioBinaryIOWrapper(fd) if "b" in mode else PyCapioTextIOWrapper(fd)
+    wrapper.name, wrapper.mode = file, mode  # as in the files of Python: shutil reads the name
+    return wrapper
 
 
 def mkdir_proxy(path_val, mode=0o777, *, dir_fd=None):
@@ -430,6 +433,13 @@ def _make_patches() -> dict[str, tuple[Any, Any]]:
         "os.writev": pycapio_writev,
     }.items():
         patches[name] = (os, _descriptor_proxy(name, native))
+    # In Python 3.10, pathlib keeps the functions it uses in an object, taken when it is imported
+    accessor = getattr(pathlib, "_normal_accessor", None)
+    for name in ("chmod", "getcwd", "listdir", "mkdir", "open", "rename", "replace", "rmdir",
+                 "scandir", "stat", "unlink"):
+        if hasattr(accessor, name):
+            patches[f"pathlib.{name}"] = (accessor, patches[
+                "io.open" if name == "open" else f"os.{name}"][1])
     # Python may be built without some of them
     return {name: patch for name, patch in patches.items()
             if hasattr(patch[0], name.split(".")[1])}
@@ -448,8 +458,8 @@ _PATCHES = _make_patches()
 _BUILTIN_STACK = _dump_context()
 
 __all__ = [name for name in globals() if not name.startswith("_")
-           and name not in ("atexit", "builtins", "errno", "fcntl", "io", "os", "posixpath", "wraps",
-                            "Any")] \
+           and name not in ("atexit", "builtins", "errno", "fcntl", "io", "os", "pathlib", "posixpath",
+                            "wraps", "Any")] \
           + ["CapioContext"]
 
 

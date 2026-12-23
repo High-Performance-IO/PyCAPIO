@@ -39,7 +39,7 @@ void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_ch
 
     // Python destroys the wrapper with the GIL, which its destructor does not release: a close
     // does not wait for other processes
-    py11::class_<W>(m, name)
+    py11::class_<W>(m, name, py11::dynamic_attr()) // open_proxy adds name and mode
         .def(py11::init<int, uint64_t>(), py11::arg("fd"), py11::arg("chunk_size") = default_chunk)
         .def(
             "read",
@@ -111,11 +111,17 @@ PYBIND11_MODULE(_pycapio, m) {
                 std::rethrow_exception(exception);
             }
         } catch (const CapioOsError &error) {
-            // OSError picks the subclass of the error code, e.g. FileNotFoundError
+            // OSError picks the subclass of the error code, e.g. FileNotFoundError. Made here, as
+            // an except clause of Python 3.10 looks at the type that is set, not at the one of the
+            // value
             const auto arguments = error.path().empty()
                                        ? py11::make_tuple(error.code(), error.what())
                                        : py11::make_tuple(error.code(), error.what(), error.path());
-            PyErr_SetObject(PyExc_OSError, arguments.ptr());
+            const auto value     = py11::reinterpret_steal<py11::object>(
+                PyObject_CallObject(PyExc_OSError, arguments.ptr()));
+            if (value) { // otherwise Python has set the error of the call
+                PyErr_SetObject(py11::type::handle_of(value).ptr(), value.ptr());
+            }
         } catch (const CapioUnimplementedException &error) {
             PyErr_SetString(PyExc_NotImplementedError, error.what());
         }

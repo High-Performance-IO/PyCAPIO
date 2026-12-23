@@ -37,6 +37,7 @@ def test_open_modes(context):
         path = "/tmp/modes.txt"
         with open(path, "x") as f:
             assert f.write("one\ntwò\n") == 8
+            assert (f.name, f.mode) == (path, "x")
         with pytest.raises(FileExistsError):
             open(path, "x")
         with open(path, "a") as f:
@@ -109,6 +110,23 @@ def test_os_functions(context):
 
     assert (os.stat, os.getcwd, os.path) == originals
     assert not os.path.exists("/tmp/tree")
+
+
+def test_pathlib(context):
+    @context
+    def _():
+        directory = pathlib.Path("/tmp/pathlib")
+        directory.mkdir()
+        path = directory / "file"
+        path.write_text("text")
+        assert path.read_text() == "text"
+        assert path.exists() and path.is_file() and directory.is_dir()
+        assert path.stat().st_size == 4
+        path = path.rename(directory / "renamed")
+        assert list(directory.iterdir()) == [path]
+        assert list(directory.glob("*")) == [path]
+        path.unlink()
+        directory.rmdir()
 
 
 def test_shutil(context):
