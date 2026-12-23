@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/High-Performance-IO/PyCAPIO/main/media/pycapio-logo.svg" alt="PyCAPIO logo" width="160">
+
 # PyCAPIO
 
 [![CI Tests](https://img.shields.io/github/actions/workflow/status/High-Performance-IO/PyCAPIO/ci_cd.yml?logo=githubactions&label=CI%20Tests)](https://github.com/High-Performance-IO/PyCAPIO/actions)
