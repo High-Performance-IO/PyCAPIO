@@ -5,6 +5,7 @@
 #include <pybind11/pytypes.h>
 
 std::string PyCapioException::capture_python_stack() {
+    const pybind11::gil_scoped_acquire gil; // the native calls run without it
     try {
         const auto traceback = pybind11::module_::import("traceback");
         const auto io        = pybind11::module_::import("io");
@@ -24,6 +25,4 @@ PyCapioException::PyCapioException(const std::string &error_message)
     std::cerr << _message << std::endl;
 }
 
-const char *PyCapioException::what() const noexcept {
-    return _message.c_str();
-}
+const char *PyCapioException::what() const noexcept { return _message.c_str(); }

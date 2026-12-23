@@ -36,6 +36,11 @@ def test_normpath_collapses_dotdot():
     assert PyCapioPath.normpath("/tmp/a/../b") == "/tmp/b"
 
 
+def test_abspath():
+    for path in ("", ".", "a/../b", "/tmp/a/", "/", "x/"):
+        assert PyCapioPath.abspath(path) == os.path.abspath(path)
+
+
 def test_split_into_head_and_tail():
     assert PyCapioPath.split("/tmp/a/b.txt") == ("/tmp/a", "b.txt")
 

@@ -3,7 +3,7 @@ import socket
 
 import pytest
 
-from utils import is_capio_running, terminate_capio_servers
+from utils import APP, WORKFLOW, is_capio_running, terminate_capio_servers
 
 # Exported by libcapio_init only when unset: clear them between tests, otherwise the workflow
 # and app names of a test leak into the following ones.
@@ -41,6 +41,7 @@ def force_cleanup():
 
     for var in _CAPIO_ENV_VARS:
         os.environ.pop(var, None)
+        os.unsetenv(var)  # libcapio_init sets them without os.environ, which does not know them
 
 
 @pytest.fixture
@@ -52,8 +53,8 @@ def capio():
     assert not is_capio_running()
     pycapio_init(
         CAPIO_DIR=capio_dir,
-        CAPIO_WORKFLOW_NAME="test",
-        CAPIO_APP_NAME="test",
+        CAPIO_WORKFLOW_NAME=WORKFLOW,
+        CAPIO_APP_NAME=APP,
     )
     assert is_capio_running()
 

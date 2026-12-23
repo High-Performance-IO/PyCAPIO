@@ -4,7 +4,7 @@ from utils import *
 
 def test_init():
     assert not is_capio_running()
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME="test", CAPIO_APP_NAME="test")
+    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
     pycapio_teardown()
     kill_capio_server()
@@ -12,7 +12,7 @@ def test_init():
 
 
 def test_open():
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME="test", CAPIO_APP_NAME="test")
+    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
     fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_CREAT"], 0o777)
     assert fd != -1
@@ -23,7 +23,7 @@ def test_open():
 
 
 def test_text_io_wrapper():
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME="test", CAPIO_APP_NAME="test")
+    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
     fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_CREAT"], 0o777)
     assert fd != -1
@@ -58,7 +58,7 @@ def test_text_io_wrapper():
 
 
 def test_binary_io_wrapper():
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME="test", CAPIO_APP_NAME="test")
+    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
     fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_CREAT"], 0o777)
     assert fd != -1

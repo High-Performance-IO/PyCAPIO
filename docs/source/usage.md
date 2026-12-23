@@ -52,3 +52,25 @@ from pycapio.internals import *
 This imports the native functions and classes — {func}`~pycapio.internals.pycapio_open`,
 the IO wrappers, the scandir iterator, and so on — listed in {doc}`api/internals`
 and described in {doc}`api/native`.
+
+There is a `pycapio_*` function for each system call that CAPIO handles. It takes
+the arguments of its namesake in {mod}`os` and raises {class}`OSError` when it
+fails. A call that CAPIO does not support on its files, such as `pycapio_pread`,
+raises {class}`NotImplementedError`.
+
+## What to expect
+
+- **Names in CAPIO-CL files** start from the CAPIO directory: `data.txt` and
+  `/data.txt` are both `CAPIO_DIR/data.txt`.
+- **Missing files.** `open`, {func}`os.stat` and {func}`os.path.exists` on a file
+  that does not exist yet wait until it is created, unless the CAPIO-CL
+  configuration names the application as a producer of the file.
+- **Granularity.** With the `no_update` fire rule, a consumer gets data once a
+  line of CAPIO's cache is there (256 KiB by default), or the file is committed.
+- **Renames** into or out of the CAPIO directory fail with `EXDEV`, as between two
+  file systems. {func}`shutil.move` then copies the file.
+- **Processes and threads.** A process uses one CAPIO directory, workflow and
+  application name. Its threads share one CAPIO client: while one of them waits
+  for data, the CAPIO calls of the others wait too. Use separate processes for a
+  producer and a consumer. A child made with {func}`os.fork` inside a
+  `CapioContext` inherits the open CAPIO files.

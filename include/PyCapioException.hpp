@@ -17,7 +17,7 @@ class PyCapioException : public std::exception {
     /// @brief Capture a textual snapshot of the active Python call stack.
     static std::string capture_python_stack();
 
-public:
+  public:
     /// @brief Construct with a human-readable error message.
     /// @param error_message Description of what went wrong.
     explicit PyCapioException(const std::string &error_message);
