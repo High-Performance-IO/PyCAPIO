@@ -4,6 +4,8 @@
 #include <cerrno>
 #include <utility>
 
+#include <fcntl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "libcapio.hpp"
@@ -21,7 +23,9 @@ bool starts_character(const char byte) { return (static_cast<unsigned char>(byte
 
 template <IOMode Mode>
 IOWrapper<Mode>::IOWrapper(const int fd, const uint64_t chunk_size)
-    : _file_descriptor(fd), _chunk_size(std::max<uint64_t>(chunk_size, 1)) {}
+    : _file_descriptor(fd), _chunk_size(std::max<uint64_t>(chunk_size, 1)),
+      _access_mode(static_cast<int>(checked(libcapio_syscall(SYS_fcntl, fd, F_GETFL))) &
+                   O_ACCMODE) {}
 
 template <IOMode Mode> IOWrapper<Mode>::~IOWrapper() {
     try {
@@ -97,6 +101,15 @@ template <IOMode Mode> std::string IOWrapper<Mode>::read(const int64_t size) {
         length = length_of(size);
     }
     return take(length);
+}
+
+template <IOMode Mode> std::string IOWrapper<Mode>::read_available(const size_t size) {
+    const std::lock_guard lock(_mutex);
+    check_open();
+    if (_buffer.empty() && size > 0) {
+        fill();
+    }
+    return take(size);
 }
 
 template <IOMode Mode> std::string IOWrapper<Mode>::read_line() {
@@ -195,6 +208,10 @@ template <IOMode Mode> void IOWrapper<Mode>::close() {
 }
 
 template <IOMode Mode> bool IOWrapper<Mode>::closed() const { return _closed; }
+
+template <IOMode Mode> bool IOWrapper<Mode>::readable() const { return _access_mode != O_WRONLY; }
+
+template <IOMode Mode> bool IOWrapper<Mode>::writable() const { return _access_mode != O_RDONLY; }
 
 template class IOWrapper<IOMode::Text>;
 template class IOWrapper<IOMode::Binary>;

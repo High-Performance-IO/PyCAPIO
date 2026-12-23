@@ -5,6 +5,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -16,8 +17,11 @@
 
 #include <csignal>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -102,6 +106,125 @@ bool server_exited() {
     const pid_t res = waitpid(capio_server_id, nullptr, WNOHANG);
     return res == capio_server_id || (res < 0 && errno == ECHILD);
 }
+
+/// When the process @p pid started, which tells it from a later one with the same id. Empty if it
+/// is not running
+std::string start_time(const pid_t pid) {
+    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
+    std::string stat;
+    std::getline(file, stat);
+    const auto name_end = stat.rfind(')'); // the name may have spaces
+    if (name_end == std::string::npos) {
+        return "";
+    }
+    std::stringstream fields(stat.substr(name_end + 1));
+    std::string field;
+    fields >> field;
+    if (field == "Z" || field == "X") {
+        return "";
+    }
+    for (int i = 0; i < 19; ++i) {
+        fields >> field;
+    }
+    return field;
+}
+
+/**
+ * @brief The PyCAPIO processes that use the server of a workflow.
+ *
+ * Each of them holds a shared lock on a file, which the kernel releases however the process ends.
+ * The process that started the server writes in it that the server can stop, and the last one to
+ * leave stops it: the others may still be working when the first one ends.
+ */
+class Clients {
+    std::string _file;
+    int _fd = -1;
+
+    enum class Outcome { locked, removed, failed };
+
+    /// Lock the file, unless another process removed it in the meantime
+    Outcome lock(const int flags, const int operation) {
+        _fd = open(_file.c_str(), flags | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR);
+        if (_fd == -1) {
+            return Outcome::failed;
+        }
+        int result;
+        do {
+            result = flock(_fd, operation);
+        } while (result == -1 && errno == EINTR);
+        struct stat locked{}, current{};
+        if (result == 0 && fstat(_fd, &locked) == 0 && stat(_file.c_str(), &current) == 0 &&
+            locked.st_ino == current.st_ino) {
+            return Outcome::locked;
+        }
+        unlock();
+        return result == 0 ? Outcome::removed : Outcome::failed;
+    }
+
+    void unlock() {
+        if (_fd != -1) {
+            close(_fd);
+            _fd = -1;
+        }
+    }
+
+  public:
+    void join(const std::string &workflow) {
+        unlock();
+        _file = "/dev/shm/" + workflow + "_pycapio_clients";
+        // It waits for a process that is stopping the server. If it fails, this process stops only
+        // the server that it started
+        while (lock(O_CREAT, LOCK_SH) == Outcome::removed) {
+        }
+    }
+
+    /// The child of a fork shares the lock of its parent: give it one of its own
+    void join_again() {
+        if (_fd != -1) {
+            const int inherited = std::exchange(_fd, -1);
+            while (lock(O_CREAT, LOCK_SH) == Outcome::removed) {
+            }
+            close(inherited);
+        }
+    }
+
+    /// @param server The server to stop when nobody uses it, or -1 to leave that as it is
+    void leave(const pid_t server) {
+        if (_fd == -1) {
+            if (server > 0) {
+                stop(server, start_time(server));
+            }
+            return;
+        }
+        if (server > 0) {
+            const std::string record = std::to_string(server) + " " + start_time(server);
+            if (ftruncate(_fd, 0) != 0 ||
+                pwrite(_fd, record.data(), record.size(), 0) != static_cast<long>(record.size())) {
+                stop(server, start_time(server));
+            }
+        }
+        unlock();
+        if (lock(0, LOCK_EX | LOCK_NB) != Outcome::locked) {
+            return; // another process is using the server, and will do this
+        }
+        std::ifstream record(_file);
+        pid_t pid = -1;
+        std::string started;
+        if (!(record >> pid >> started) || stop(pid, started)) {
+            unlink(_file.c_str());
+        }
+        unlock();
+    }
+
+    /// Stop the process @p pid that started at @p started. @return whether it ended
+    static bool stop(const pid_t pid, const std::string &started) {
+        if (started.empty() || start_time(pid) != started) {
+            return true;
+        }
+        kill(pid, SIGTERM);
+        return wait_until(std::chrono::seconds(20), [&] { return start_time(pid) != started; });
+    }
+} clients;
 
 std::string find_executable(const std::string &name) {
     if (name.find('/') == std::string::npos) {
@@ -237,8 +360,14 @@ int libcapio_init(const std::filesystem::path &CAPIO_DIR, const std::string &CAP
     if (client == nullptr) {
         client = load_client(variant);
     }
-    start_or_attach_server(requested.workflow, requested.app, capio_server_exec_path,
-                           capio_cl_config, await_server_timeout_seconds);
+    clients.join(requested.workflow);
+    try {
+        start_or_attach_server(requested.workflow, requested.app, capio_server_exec_path,
+                               capio_cl_config, await_server_timeout_seconds);
+    } catch (...) {
+        clients.leave(-1);
+        throw;
+    }
     identity       = requested;
     given_identity = given;
     client.load()->connect();
@@ -269,9 +398,11 @@ void libcapio_teardown(const bool teardown_server) {
         initialized = false;
     }
     if (teardown_server && capio_server_id > 0) {
-        kill(capio_server_id, SIGTERM);
-        wait_until(std::chrono::seconds(20), server_exited);
+        clients.leave(capio_server_id);
+        server_exited(); // reaps it
         capio_server_id = -1;
+    } else {
+        clients.leave(-1);
     }
 }
 
@@ -305,6 +436,7 @@ void libcapio_fork_child() {
     static_cast<void>(init_mutex.release());
     init_mutex      = std::make_unique<std::mutex>();
     capio_server_id = -1; // the server is of the parent
+    clients.join_again();
     if (client != nullptr) {
         client.load()->fork_child();
     }

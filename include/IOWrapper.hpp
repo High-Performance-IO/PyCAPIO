@@ -34,7 +34,8 @@ enum class IOMode {
 template <IOMode Mode> class IOWrapper {
     const int _file_descriptor;
     const uint64_t _chunk_size;
-    std::string _buffer; ///< Data read from the descriptor and not returned yet
+    const int _access_mode; ///< O_RDONLY, O_WRONLY or O_RDWR
+    std::string _buffer;    ///< Data read from the descriptor and not returned yet
     bool _closed = false;
     mutable std::mutex _mutex; ///< Taken without the GIL only
 
@@ -73,6 +74,10 @@ template <IOMode Mode> class IOWrapper {
     /// @brief Read up to @p size elements, or up to the end of the file if negative.
     std::string read(int64_t size = -1);
 
+    /// @brief Read up to @p size bytes, waiting for the first ones only. Empty at the end of the
+    /// file.
+    std::string read_available(size_t size);
+
     /// @brief Read a line, with its end. Empty at the end of the file.
     std::string readline();
 
@@ -96,6 +101,12 @@ template <IOMode Mode> class IOWrapper {
 
     /// @brief Whether the file is closed.
     [[nodiscard]] bool closed() const;
+
+    /// @brief Whether the descriptor was opened to read.
+    [[nodiscard]] bool readable() const;
+
+    /// @brief Whether the descriptor was opened to write.
+    [[nodiscard]] bool writable() const;
 };
 
 #endif // LIBCAPIO_IOWRAPPER_HPP

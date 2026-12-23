@@ -109,7 +109,8 @@ int libcapio_init(const std::filesystem::path &CAPIO_DIR    = ".",
 
 /**
  * @brief Tell the server that this process is done, and optionally stop the server.
- * @param teardown_server When @c true, also shut down the server, if this process started it.
+ * @param teardown_server When @c true, and this process started the server, also shut it down once
+ * no PyCAPIO process uses it: now, or when the last of them disconnects.
  */
 void libcapio_teardown(bool teardown_server = false);
 

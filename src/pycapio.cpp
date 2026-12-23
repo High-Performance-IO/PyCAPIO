@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -35,9 +36,20 @@ void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_ch
         return call();
     };
 
+    // The questions about a file, which one that is closed does not answer
+    const auto ask = [](bool (*question)(const W &)) {
+        return [question](const W &self) {
+            if (self.closed()) {
+                throw py11::value_error("I/O operation on closed file");
+            }
+            return question(self);
+        };
+    };
+
     // Python destroys the wrapper with the GIL, which its destructor does not release: a close
     // does not wait for other processes
-    py11::class_<W>(m, name, py11::dynamic_attr()) // open_proxy adds name and mode
+    auto wrapper = py11::class_<W>(m, name, py11::dynamic_attr()); // open_proxy adds name and mode
+    wrapper
         .def(py11::init<int, uint64_t>(), py11::arg("fd"), py11::arg("chunk_size") = default_chunk)
         .def(
             "read",
@@ -64,7 +76,13 @@ void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_ch
                 } else if (py11::isinstance<py11::str>(data)) {
                     throw py11::type_error("a bytes-like object is required, not 'str'");
                 } else {
-                    const auto bytes = py11::bytes(data).cast<std::string>();
+                    // Anything with a buffer: bytes, bytearray, memoryview, arrays
+                    Py_buffer view;
+                    if (PyObject_GetBuffer(data.ptr(), &view, PyBUF_CONTIG_RO) != 0) {
+                        throw py11::error_already_set();
+                    }
+                    const std::string bytes(static_cast<const char *>(view.buf), view.len);
+                    PyBuffer_Release(&view);
                     return unlocked([&] { return self.write(bytes); });
                 }
             },
@@ -76,7 +94,11 @@ void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_ch
         .def("seek", &W::seek, py11::arg("offset") = 0, py11::arg("whence") = SEEK_SET,
              ReleaseGil())
         .def("tell", &W::tell, ReleaseGil())
-        .def("closed", &W::closed)
+        .def_property_readonly("closed", &W::closed)
+        .def("readable", ask([](const W &self) { return self.readable(); }))
+        .def("writable", ask([](const W &self) { return self.writable(); }))
+        .def("seekable", ask([](const W &) { return true; }))
+        .def("isatty", ask([](const W &) { return false; }))
         .def("__iter__", [](py11::object self) { return self; })
         .def("__next__",
              [=](W &self) {
@@ -88,6 +110,31 @@ void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_ch
              })
         .def("__enter__", [](py11::object self) { return self; })
         .def("__exit__", [=](W &self, const py11::args &) { unlocked([&] { self.close(); }); });
+
+    if constexpr (Mode == IOMode::Text) {
+        wrapper.attr("encoding") = "utf-8";
+        wrapper.attr("errors")   = "strict";
+        wrapper.attr("newlines") = py11::none();
+    } else {
+        wrapper
+            .def(
+                "read1",
+                [=](W &self, const int64_t size) {
+                    const size_t wanted = size < 0 ? default_chunk : size;
+                    return wrap(unlocked([&] { return self.read_available(wanted); }));
+                },
+                py11::arg("size") = -1)
+            .def(
+                "readinto",
+                [=](W &self, const py11::buffer &buffer) {
+                    const auto info = buffer.request(true);
+                    const auto data =
+                        unlocked([&] { return self.read(info.size * info.itemsize); });
+                    std::copy(data.begin(), data.end(), static_cast<char *>(info.ptr));
+                    return data.size();
+                },
+                py11::arg("buffer"));
+    }
 }
 
 PYBIND11_MODULE(_pycapio, m) {

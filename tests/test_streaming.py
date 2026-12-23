@@ -1,6 +1,7 @@
 """A producer and a consumer in separate processes, with a CAPIO-CL configuration."""
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import textwrap
@@ -167,6 +168,84 @@ def test_launcher(tmp_path, variant):
     assert (tmp_path / "capio_dir" / "file").exists() == (variant == "fs")
 
 
+def launch(tmp_path, name, *arguments, **kwargs):
+    return subprocess.run(
+        [sys.executable, "-m", "pycapio", "--capio-dir", "capio_dir", "--workflow-name",
+         f"{WORKFLOW}_{name}", *arguments], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        **kwargs)
+
+
+def test_launcher_runs_a_failing_script_once(tmp_path):
+    (tmp_path / "step.py").write_text("print('the script ran')\nraise RuntimeError('of the script')\n")
+    result = launch(tmp_path, "failing", "step.py")
+    assert result.returncode == 1
+    assert result.stdout.count("the script ran") == 1
+    assert 'step.py", line 2' in result.stderr and "RuntimeError: of the script" in result.stderr
+
+    (tmp_path / "step.py").write_text("import sys\nsys.exit(int(sys.argv[1]))\n")
+    for code in (0, 3):
+        assert launch(tmp_path, "failing", "step.py", str(code)).returncode == code
+
+
+def test_launcher_targets(tmp_path):
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "helper.py").write_text("value = 'helped'")
+    (tmp_path / "directory").mkdir()
+    (tmp_path / "directory" / "main.py").write_text("print('ran main')")
+    (tmp_path / "module.py").write_text("print('ran module')")
+    for code in ("from .helper import value", "from helper import value"):
+        (package / "__main__.py").write_text(f"{code}\nprint('ran', value)")
+        assert "ran helped" in launch(tmp_path, "targets", "package").stdout
+    assert "ran main" in launch(tmp_path, "targets", "directory").stdout
+    assert "ran module" in launch(tmp_path, "targets", "module").stdout
+    # The CAPIO directory is also the one of the script, which is not a file of CAPIO
+    assert "ran module" in launch(tmp_path, "targets", "--capio-dir", ".", "module.py").stdout
+    result = launch(tmp_path, "targets", "missing.py")
+    assert result.returncode == 1 and "missing.py is not a file" in result.stderr
+
+
+@pytest.mark.parametrize("variant", ["memory", "fs"])
+def test_server_outlives_the_step_that_started_it(tmp_path, variant):
+    """The last step stops it."""
+    workflow = f"{WORKFLOW}_last_{variant}"
+    environment = os.environ | {"STREAM_DIR": str(tmp_path), "STREAM_WORKFLOW": workflow,
+                                "STREAM_VARIANT": variant, "STREAM_FILE": "file"}
+    script = HEADER.replace("teardown_server=False", "teardown_server=True") + """
+@step(sys.argv[1])
+def run():
+    print("ready", flush=True)
+    sys.stdin.readline()
+    if sys.argv[1] == "second":
+        with open(path, "w") as f:
+            f.write("after the first one")
+        with open(path) as f:
+            print(f.read(), flush=True)
+run()
+"""
+    steps = []
+    try:
+        for name in ("first", "second"):
+            steps.append(subprocess.Popen([sys.executable, "-c", script, name], env=environment,
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+            assert next(lines(steps[-1])) == "ready"
+        # Not communicate(), which waits for the server too: it writes to the output of the first
+        steps[0].stdin.close()
+        assert steps[0].wait(20) == 0
+        assert os.path.exists(f"/dev/shm/{workflow}")
+        steps[1].stdin.close()
+        assert next(lines(steps[1])) == "after the first one"
+        assert steps[1].wait(20) == 0
+    finally:
+        for step in steps:
+            step.kill()
+            step.wait()
+            step.stdout.close()
+    assert not os.path.exists(f"/dev/shm/{workflow}")
+    assert not os.path.exists(f"/dev/shm/{workflow}_pycapio_clients")
+
+
 def test_variants_cannot_be_mixed(tmp_path):
     """The server refuses the other variant, and CAPIO ends the process."""
     workflow = f"{WORKFLOW}_mixed"
@@ -183,6 +262,8 @@ def test_variants_cannot_be_mixed(tmp_path):
     finally:
         server.terminate()
         server.wait(20)
+        # The process that CAPIO ends cannot remove it. The next one of the workflow would
+        pathlib.Path(f"/dev/shm/{workflow}_pycapio_clients").unlink(missing_ok=True)
     assert "joined" in results[0].stdout, results[0].stderr
     assert "joined" not in results[1].stdout
     assert results[1].returncode != 0
