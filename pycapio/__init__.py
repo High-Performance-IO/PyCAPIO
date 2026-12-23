@@ -35,6 +35,7 @@ import atexit
 import builtins
 import errno
 import fcntl
+import glob
 import io
 import os
 import pathlib
@@ -67,6 +68,13 @@ def _dump_context() -> dict[str, Any]:
     return {name: getattr(module, name.split(".")[1]) for name, (module, _) in _PATCHES.items()}
 
 
+def _replace(name: str, function):
+    """Bind the callable that ``_PATCHES`` lists as ``name`` to ``function``."""
+    owner = _PATCHES[name][0]
+    setattr(owner, name.split(".")[1],
+            staticmethod(function) if isinstance(owner, type) else function)
+
+
 def _restore_context(context: dict[str, Any]):
     """Reinstate the original built-in I/O callables.
 
@@ -74,7 +82,7 @@ def _restore_context(context: dict[str, Any]):
         context: A snapshot previously produced by :func:`_dump_context`.
     """
     for name, original in context.items():
-        setattr(_PATCHES[name][0], name.split(".")[1], original)
+        _replace(name, original)
 
 
 def _patch_context():
@@ -85,8 +93,8 @@ def _patch_context():
     :data:`os.path` is swapped for the native :class:`PyCapioPath`
     implementation.
     """
-    for name, (module, proxy) in _PATCHES.items():
-        setattr(module, name.split(".")[1], proxy)
+    for name, (_, proxy) in _PATCHES.items():
+        _replace(name, proxy)
 
 
 py_capio_initialized = False
@@ -440,6 +448,10 @@ def _make_patches() -> dict[str, tuple[Any, Any]]:
         if hasattr(accessor, name):
             patches[f"pathlib.{name}"] = (accessor, patches[
                 "io.open" if name == "open" else f"os.{name}"][1])
+    # So does its glob in Python 3.13
+    globber = getattr(glob, "_StringGlobber", None)
+    if getattr(globber, "scandir", None) is os.scandir:
+        patches["glob.scandir"] = (globber, scandir_proxy)
     # Python may be built without some of them
     return {name: patch for name, patch in patches.items()
             if hasattr(patch[0], name.split(".")[1])}
@@ -458,7 +470,7 @@ _PATCHES = _make_patches()
 _BUILTIN_STACK = _dump_context()
 
 __all__ = [name for name in globals() if not name.startswith("_")
-           and name not in ("atexit", "builtins", "errno", "fcntl", "io", "os", "pathlib", "posixpath",
+           and name not in ("atexit", "builtins", "errno", "fcntl", "glob", "io", "os", "pathlib", "posixpath",
                             "wraps", "Any")] \
           + ["CapioContext"]
 
