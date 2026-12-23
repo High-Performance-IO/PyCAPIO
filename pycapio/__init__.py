@@ -44,7 +44,7 @@ from functools import wraps
 from typing import Any
 
 from ._pycapio import *
-from ._pycapio import _fd_path, _fork_child, _fork_parent, _fork_prepare
+from ._pycapio import _fd_path, _fork_child, _fork_parent, _fork_prepare, _resolve
 
 # The child of any fork needs a CAPIO client of its own, and does not own the server
 os.register_at_fork(after_in_child=_fork_child)
@@ -213,10 +213,11 @@ def makedirs_proxy(path_val, mode=0o777, exist_ok=False):
     if not _is_capio(path_val):
         return _BUILTIN_STACK["os.makedirs"](path_val, mode, exist_ok)
 
-    # The CAPIO directory itself may not exist on the file system, and always does for CAPIO
+    # Without asking whether the parents exist: CAPIO may wait for a missing one to be created. Its
+    # directory exists, but in memory it may not be on the file system
     root = str(pycapio_get_capio_dir())
     missing = []
-    target = PyCapioPath.realpath(os.fsdecode(path_val))
+    target = _resolve(os.fsdecode(path_val))
     while target != root:
         missing.append(target)
         target = os.path.dirname(target)
@@ -310,7 +311,8 @@ def rename_proxy(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
     """CAPIO-aware replacement for :func:`os.rename` and :func:`os.replace`.
 
     A rename into or out of the CAPIO directory fails with ``EXDEV``, as between
-    two file systems: :func:`shutil.move` then copies the file.
+    two file systems, if CAPIO files are in memory: :func:`shutil.move` then
+    copies the file.
     """
     if _is_capio(src, src_dir_fd) or _is_capio(dst, dst_dir_fd):
         return pycapio_rename(src, dst, **_given(src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd))
@@ -364,10 +366,6 @@ def _descriptor_proxy(name: str, native):
     proxy.__name__ = proxy.__qualname__ = name.split(".")[1] + "_proxy"
     proxy.__doc__ = f"CAPIO-aware replacement for :func:`{name}`."
     return proxy
-
-
-def _fsync(fd):
-    pycapio_flush()
 
 
 def _isatty(fd):
@@ -428,9 +426,9 @@ def _make_patches() -> dict[str, tuple[Any, Any]]:
         "os.fchdir": pycapio_fchdir,
         "os.fchmod": pycapio_fchmod,
         "os.fchown": pycapio_fchown,
-        "os.fdatasync": _fsync,
+        "os.fdatasync": pycapio_fsync,
         "os.fstat": pycapio_fstat,
-        "os.fsync": _fsync,
+        "os.fsync": pycapio_fsync,
         "os.isatty": _isatty,
         "os.lseek": pycapio_lseek,
         "os.pread": pycapio_pread,
@@ -483,7 +481,8 @@ def CapioContext(*,
                  server_exec_path="capio_server",
                  capio_cl_configuration_file="",
                  await_server_timeout_seconds=10,
-                 teardown_server=True
+                 teardown_server=True,
+                 variant="memory"
                  ):
     """Decorator factory that runs a function with CAPIO interception enabled.
 
@@ -513,6 +512,11 @@ def CapioContext(*,
             become ready before giving up. Defaults to ``10``.
         teardown_server: When ``True`` (default) the CAPIO server is torn down at
             process exit.
+        variant: Where the files of the CAPIO directory are. ``"memory"``
+            (default): in the memory of the server, and never on disk. ``"fs"``:
+            in the directory itself, which must exist, while CAPIO makes the
+            readers wait for the data. All the applications of a workflow must
+            use the same one: CAPIO ends a process that does not.
 
     Returns:
         A decorator that wraps the target function with CAPIO setup,
@@ -538,9 +542,13 @@ def CapioContext(*,
                              CAPIO_APP_NAME=app_name,
                              capio_server_exec_path=server_exec_path,
                              capio_cl_configuration_file=capio_cl_configuration_file,
-                             await_server_timeout_seconds=await_server_timeout_seconds)
+                             await_server_timeout_seconds=await_server_timeout_seconds,
+                             variant=variant)
                 py_capio_initialized = True
                 atexit.register(pycapio_teardown, teardown_server)
+            elif variant != pycapio_variant():
+                raise PyCAPIOException(f"This process already uses the {pycapio_variant()} variant "
+                                       f"of CAPIO: it cannot use the {variant} one")
 
             context = _dump_context()
             _patch_context()

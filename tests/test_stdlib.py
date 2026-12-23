@@ -1,7 +1,6 @@
 """Python's own functions, inside a CapioContext."""
 import errno
 import io
-import json
 import multiprocessing
 import os
 import pathlib
@@ -12,29 +11,13 @@ import sys
 
 import pytest
 
-from pycapio import CapioContext
-from utils import APP, WORKFLOW
-
-CAPIO_DIR = "/tmp"
-
-
-@pytest.fixture
-def context(tmp_path):
-    """Run a function in a CapioContext, as the producer of all the files.
-
-    To any other application, CAPIO answers a stat of a missing file only once it is created.
-    """
-    config = tmp_path / "capio_cl.json"
-    config.write_text(json.dumps({
-        "name": WORKFLOW, "IO_Graph": [{"name": APP, "input_stream": [], "output_stream": ["*"]}]}))
-    return lambda func: CapioContext(capio_dir=CAPIO_DIR, app_name=APP, workflow_name=WORKFLOW,
-                                     capio_cl_configuration_file=str(config))(func)()
+from utils import CAPIO_DIR, VARIANT
 
 
 def test_open_modes(context):
     @context
     def _():
-        path = "/tmp/modes.txt"
+        path = f"{CAPIO_DIR}/modes.txt"
         with open(path, "x") as f:
             assert f.write("one\ntwò\n") == 8
             assert (f.name, f.mode) == (path, "x")
@@ -74,48 +57,48 @@ def test_os_functions(context):
 
     @context
     def _():
-        os.makedirs("/tmp/tree/a/b")
-        fd = os.open("/tmp/tree/a/file", os.O_CREAT | os.O_RDWR, 0o600)
+        os.makedirs(f"{CAPIO_DIR}/tree/a/b")
+        fd = os.open(f"{CAPIO_DIR}/tree/a/file", os.O_CREAT | os.O_RDWR, 0o600)
         assert os.write(fd, b"data") == 4
         os.fsync(fd)
         assert os.fstat(fd).st_size == 4
         os.lseek(fd, 0, os.SEEK_SET)
         assert os.read(fd, 10) == b"data"
         os.close(fd)
-        assert os.stat("/tmp/tree/a/file").st_size == 4
-        assert os.access("/tmp/tree/a/file", os.R_OK)
-        os.chmod("/tmp/tree/a/file", 0o640)
-        assert stat.S_IMODE(os.stat("/tmp/tree/a/file").st_mode) == 0o640
-        os.replace("/tmp/tree/a/file", "/tmp/tree/a/renamed")
-        assert sorted(os.listdir("/tmp/tree/a")) == ["b", "renamed"]
+        assert os.stat(f"{CAPIO_DIR}/tree/a/file").st_size == 4
+        assert os.access(f"{CAPIO_DIR}/tree/a/file", os.R_OK)
+        os.chmod(f"{CAPIO_DIR}/tree/a/file", 0o640)
+        assert stat.S_IMODE(os.stat(f"{CAPIO_DIR}/tree/a/file").st_mode) == 0o640
+        os.replace(f"{CAPIO_DIR}/tree/a/file", f"{CAPIO_DIR}/tree/a/renamed")
+        assert sorted(os.listdir(f"{CAPIO_DIR}/tree/a")) == ["b", "renamed"]
 
         before = os.getcwd()
-        os.chdir("/tmp/tree")
-        assert os.getcwd() == "/tmp/tree"
+        os.chdir(f"{CAPIO_DIR}/tree")
+        assert os.getcwd() == f"{CAPIO_DIR}/tree"
         assert os.path.exists("a/renamed")
         with open("a/relative", "w") as f:
             f.write("x")
         os.chdir(before)
         assert os.getcwd() == before
-        assert os.path.getsize("/tmp/tree/a/relative") == 1
+        assert os.path.getsize(f"{CAPIO_DIR}/tree/a/relative") == 1
 
-        entries = {entry.name: entry for entry in os.scandir("/tmp/tree/a")}
+        entries = {entry.name: entry for entry in os.scandir(f"{CAPIO_DIR}/tree/a")}
         assert entries["b"].is_dir() and entries["renamed"].is_file()
         assert entries["renamed"].stat().st_size == 4
-        os.remove("/tmp/tree/a/renamed")
-        assert os.path.join("/tmp", "tree", "a") == "/tmp/tree/a"
-        assert os.path.commonpath(["/tmp/a", "/tmp/b"]) == "/tmp"
-        assert os.path.isdir(pathlib.Path("/tmp/tree"))
-        assert not os.path.islink("/tmp/tree")
+        os.remove(f"{CAPIO_DIR}/tree/a/renamed")
+        assert os.path.join(CAPIO_DIR, "tree", "a") == f"{CAPIO_DIR}/tree/a"
+        assert os.path.commonpath([f"{CAPIO_DIR}/a", f"{CAPIO_DIR}/b"]) == CAPIO_DIR
+        assert os.path.isdir(pathlib.Path(f"{CAPIO_DIR}/tree"))
+        assert not os.path.islink(f"{CAPIO_DIR}/tree")
 
     assert (os.stat, os.getcwd, os.path) == originals
-    assert not os.path.exists("/tmp/tree")
+    assert os.path.exists(f"{CAPIO_DIR}/tree") == (VARIANT == "fs")
 
 
 def test_pathlib(context):
     @context
     def _():
-        directory = pathlib.Path("/tmp/pathlib")
+        directory = pathlib.Path(CAPIO_DIR, "pathlib")
         directory.mkdir()
         path = directory / "file"
         path.write_text("text")
@@ -130,25 +113,26 @@ def test_pathlib(context):
 
 
 def test_shutil(context):
-    # CAPIO manages /tmp here: /var/tmp is another directory
+    # CAPIO may manage /tmp here: /var/tmp is another directory
     outside = pathlib.Path(f"/var/tmp/pycapio_test_{os.getpid()}")
     outside.write_bytes(b"moved" * 100_000)
     try:
         @context
         def _():
-            shutil.copyfile(outside, "/tmp/copied")
-            assert os.stat("/tmp/copied").st_size == 500_000
-            shutil.copyfile("/tmp/copied", "/tmp/again")
-            with open("/tmp/again", "rb") as f:
+            shutil.copyfile(outside, f"{CAPIO_DIR}/copied")
+            assert os.stat(f"{CAPIO_DIR}/copied").st_size == 500_000
+            shutil.copyfile(f"{CAPIO_DIR}/copied", f"{CAPIO_DIR}/again")
+            with open(f"{CAPIO_DIR}/again", "rb") as f:
                 assert f.read() == b"moved" * 100_000
-            with pytest.raises(OSError) as error:
-                os.rename(outside, "/tmp/renamed")
-            assert error.value.errno == errno.EXDEV
-            os.makedirs("/tmp/rmtree/nested")
-            with open("/tmp/rmtree/nested/file", "w") as f:
+            if VARIANT == "memory":
+                with pytest.raises(OSError) as error:
+                    os.rename(outside, f"{CAPIO_DIR}/renamed")
+                assert error.value.errno == errno.EXDEV
+            os.makedirs(f"{CAPIO_DIR}/rmtree/nested")
+            with open(f"{CAPIO_DIR}/rmtree/nested/file", "w") as f:
                 f.write("x")
-            shutil.rmtree("/tmp/rmtree")
-            assert not os.access("/tmp/rmtree", os.F_OK)
+            shutil.rmtree(f"{CAPIO_DIR}/rmtree")
+            assert not os.access(f"{CAPIO_DIR}/rmtree", os.F_OK)
     finally:
         outside.unlink()
 
@@ -156,34 +140,34 @@ def test_shutil(context):
 def test_fork(context):
     @context
     def _():
-        with open("/tmp/fork", "wb") as f:
+        with open(f"{CAPIO_DIR}/fork", "wb") as f:
             f.write(b"0123456789")
-        inherited = os.open("/tmp/fork", os.O_RDONLY)
+        inherited = os.open(f"{CAPIO_DIR}/fork", os.O_RDONLY)
         assert os.read(inherited, 2) == b"01"
         pid = os.fork()
         if pid == 0:
             status = 1
             try:
                 if os.read(inherited, 3) == b"234":
-                    with open("/tmp/child", "w") as f:
+                    with open(f"{CAPIO_DIR}/child", "w") as f:
                         f.write("from the child")
                     status = 0
             finally:
                 os._exit(status)
         assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
-        with open("/tmp/child") as f:
+        with open(f"{CAPIO_DIR}/child") as f:
             assert f.read() == "from the child"
 
         process = multiprocessing.get_context("fork").Process(target=write_from_process)
         process.start()
         process.join(20)
         assert process.exitcode == 0
-        with open("/tmp/process") as f:
+        with open(f"{CAPIO_DIR}/process") as f:
             assert f.read() == "from the process"
 
 
 def write_from_process():
-    with open("/tmp/process", "w") as f:
+    with open(f"{CAPIO_DIR}/process", "w") as f:
         f.write("from the process")
 
 
@@ -192,10 +176,10 @@ def test_subprocess(context):
 
     @context
     def _():
-        with open("/tmp/before", "w") as f:
+        with open(f"{CAPIO_DIR}/before", "w") as f:
             f.write("a")
         assert subprocess.check_output([sys.executable, "-c", "print(1)"]) == b"1\n"
-        with open("/tmp/before") as f:
+        with open(f"{CAPIO_DIR}/before") as f:
             assert f.read() == "a"
 
 

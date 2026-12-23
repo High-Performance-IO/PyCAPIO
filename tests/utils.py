@@ -1,5 +1,8 @@
+import atexit
 import os
+import shutil
 import socket
+import tempfile
 from pathlib import Path
 
 import psutil
@@ -9,6 +12,15 @@ import psutil
 # machine, do not affect the tests, which inspect only the shared memory of their own.
 WORKFLOW = f"pycapio_test_{os.getpid()}"
 APP = "test"
+
+# The CAPIO variant of this run of the tests: a process can use only one. With "fs", only the tests
+# of tests/test_fs.py and the ones that both variants share are run (see conftest.py).
+VARIANT = os.environ.get("PYCAPIO_TEST_VARIANT", "memory")
+if VARIANT == "memory":
+    CAPIO_DIR = "/tmp"
+else:
+    CAPIO_DIR = os.path.realpath(tempfile.mkdtemp(prefix="pycapio_test_"))
+    atexit.register(shutil.rmtree, CAPIO_DIR, ignore_errors=True)
 
 
 def _is_test_workflow_segment(name: str) -> bool:

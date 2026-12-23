@@ -71,6 +71,10 @@ Exported names:
     Metadata of a descriptor, as an :class:`os.stat_result`.
 ``pycapio_fstatfs``
     Metadata of the file system of a descriptor, as a dictionary.
+``pycapio_fsync``
+    Make what was written to a descriptor durable.
+``pycapio_variant``
+    The CAPIO variant of this process: ``"memory"`` or ``"fs"``.
 ``pycapio_get_capio_dir``
     Return the active CAPIO directory.
 ``pycapio_getcwd``
@@ -160,6 +164,7 @@ from .._pycapio import (
     pycapio_flush,
     pycapio_fstat,
     pycapio_fstatfs,
+    pycapio_fsync,
     pycapio_get_capio_dir,
     pycapio_getcwd,
     pycapio_getxattr,
@@ -187,6 +192,7 @@ from .._pycapio import (
     pycapio_teardown,
     pycapio_umask,
     pycapio_unlink,
+    pycapio_variant,
     pycapio_write,
     pycapio_writev
 )
@@ -220,6 +226,7 @@ __all__ = [
     "pycapio_flush",
     "pycapio_fstat",
     "pycapio_fstatfs",
+    "pycapio_fsync",
     "pycapio_get_capio_dir",
     "pycapio_getcwd",
     "pycapio_getxattr",
@@ -247,6 +254,7 @@ __all__ = [
     "pycapio_teardown",
     "pycapio_umask",
     "pycapio_unlink",
+    "pycapio_variant",
     "pycapio_write",
     "pycapio_writev"
 ]

@@ -16,9 +16,10 @@ from pycapio import CapioContext
 
 def step(name):
     return CapioContext(capio_dir=os.environ["STREAM_DIR"], app_name=name,
-                        workflow_name=os.environ["STREAM_WORKFLOW"], teardown_server=False)
+                        workflow_name=os.environ["STREAM_WORKFLOW"], teardown_server=False,
+                        variant=os.environ["STREAM_VARIANT"])
 
-path = os.path.join(os.environ["STREAM_DIR"], "stream.dat")
+path = os.path.join(os.environ["STREAM_DIR"], os.environ["STREAM_FILE"])
 FIRST = 256 * 1024  # a line of the cache of CAPIO: a reader is sent no less, before the commit
 """
 
@@ -56,16 +57,20 @@ def lines(process):
             yield line.strip()
 
 
+@pytest.mark.parametrize("variant", ["memory", "fs"])
 @pytest.mark.parametrize("fire", ["update", "no_update"])
-def test_producer_consumer(tmp_path, fire):
-    workflow = f"{WORKFLOW}_{fire}"
+def test_producer_consumer(tmp_path, fire, variant):
+    workflow = f"{WORKFLOW}_{variant}_{fire}"
+    # The servers of all workflows share their commits by multicast, without the name of the
+    # workflow: a name that another run of the tests uses too would be committed by it
+    name = f"{workflow}.dat"
     config = tmp_path / "capio_cl.json"
     config.write_text(json.dumps({
         "name": workflow,
         "IO_Graph": [
-            {"name": "producer", "input_stream": [], "output_stream": ["stream.dat"],
-             "streaming": [{"name": ["stream.dat"], "committed": "on_close", "mode": fire}]},
-            {"name": "consumer", "input_stream": ["stream.dat"], "output_stream": []},
+            {"name": "producer", "input_stream": [], "output_stream": [name],
+             "streaming": [{"name": [name], "committed": "on_close", "mode": fire}]},
+            {"name": "consumer", "input_stream": [name], "output_stream": []},
         ]}))
     directory = tmp_path / "capio_dir"
     directory.mkdir()
@@ -74,7 +79,9 @@ def test_producer_consumer(tmp_path, fire):
     server = subprocess.Popen(
         ["capio_server", "-o", f"capiocl.config_path={config}", "-o",
          "capio.backend.selected=none"], env=environment, stdout=subprocess.DEVNULL)
-    environment |= {"STREAM_DIR": str(directory), "STREAM_WORKFLOW": workflow}
+    environment |= {"STREAM_DIR": str(directory), "STREAM_WORKFLOW": workflow,
+                    "STREAM_FILE": name,
+                    "STREAM_VARIANT": variant}
     processes = []
 
     def run(script):
@@ -98,7 +105,10 @@ def test_producer_consumer(tmp_path, fire):
         assert next(consumed) == "done"
         assert producer.wait(20) == 0
         assert consumer.wait(20) == 0
-        assert not any(directory.iterdir())  # all of it went through memory
+        if variant == "memory":
+            assert not any(directory.iterdir())
+        else:
+            assert (directory / name).stat().st_size == 256 * 1024 + 1_000_000
     finally:
         for process in processes:
             process.kill()
@@ -138,7 +148,8 @@ def test_server_that_fails(tmp_path):
                      capio_server_exec_path="no-such-server")
 
 
-def test_launcher(tmp_path):
+@pytest.mark.parametrize("variant", ["memory", "fs"])
+def test_launcher(tmp_path, variant):
     (tmp_path / "step.py").write_text(textwrap.dedent("""
         import os, sys
         with open("capio_dir/file", "w") as f:
@@ -149,8 +160,30 @@ def test_launcher(tmp_path):
     (tmp_path / "capio_dir").mkdir()
     result = subprocess.run(
         [sys.executable, "-m", "pycapio", "--capio-dir", "capio_dir", "--workflow-name",
-         f"{WORKFLOW}_launcher", "step.py", "argument"], cwd=tmp_path, capture_output=True,
+         f"{WORKFLOW}_launcher_{variant}", "--variant", variant, "step.py", "argument"], cwd=tmp_path, capture_output=True,
         text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert "streamed ['argument'] ['file']" in result.stdout
-    assert not any((tmp_path / "capio_dir").iterdir())
+    assert (tmp_path / "capio_dir" / "file").exists() == (variant == "fs")
+
+
+def test_variants_cannot_be_mixed(tmp_path):
+    """The server refuses the other variant, and CAPIO ends the process."""
+    workflow = f"{WORKFLOW}_mixed"
+    server = subprocess.Popen(["capio_server", "-o", "capio.backend.selected=none"],
+                              env=os.environ | {"CAPIO_WORKFLOW_NAME": workflow},
+                              stdout=subprocess.DEVNULL)
+    try:
+        wait_for_server(workflow)
+        results = [subprocess.run(
+            [sys.executable, "-c", "import sys; from pycapio.internals import *;"
+             "pycapio_init(sys.argv[1], 'app', sys.argv[2], variant=sys.argv[3]); print('joined')",
+             str(tmp_path), workflow, variant], capture_output=True, text=True, timeout=20)
+            for variant in ("fs", "memory")]
+    finally:
+        server.terminate()
+        server.wait(20)
+    assert "joined" in results[0].stdout, results[0].stderr
+    assert "joined" not in results[1].stdout
+    assert results[1].returncode != 0
+    assert "cannot be mixed" in results[1].stderr
