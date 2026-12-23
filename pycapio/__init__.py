@@ -40,6 +40,8 @@ import io
 import os
 import pathlib
 import posixpath
+import sys
+import warnings
 from functools import wraps
 from typing import Any
 
@@ -49,12 +51,78 @@ from ._pycapio import _fd_path, _fork_child, _fork_parent, _fork_prepare, _resol
 # The child of any fork needs a CAPIO client of its own, and does not own the server
 os.register_at_fork(after_in_child=_fork_child)
 
-# PyCapioPath takes the place of os.path: the functions it does not implement are the original
-# ones, which reach CAPIO through the proxies of os
+
+def _abspath(path):
+    """:func:`os.path.abspath`, from the current directory of CAPIO."""
+    path = os.fspath(path)
+    if not posixpath.isabs(path):
+        directory = pycapio_getcwd()
+        path = posixpath.join(os.fsencode(directory) if isinstance(path, bytes) else directory, path)
+    return posixpath.normpath(path)
+
+
+def _relpath(path, start=None):
+    """:func:`os.path.relpath`, from the current directory of CAPIO."""
+    if not path:
+        raise ValueError("no path specified")
+    path = os.fspath(path)
+    start = (b"." if isinstance(path, bytes) else ".") if start is None else os.fspath(start)
+    return posixpath.relpath(_abspath(path), _abspath(start))
+
+
+def _realpath(path, **kwargs):
+    """:func:`os.path.realpath`. It does not wait for a CAPIO file to be created, unless ``strict``."""
+    if not pycapio_is_capio_path(path):
+        return posixpath.realpath(path, **kwargs)
+    if kwargs.get("strict", False) is True:
+        pycapio_stat(path)
+    resolved = _native_realpath(path)
+    return os.fsencode(resolved) if isinstance(os.fspath(path), bytes) else resolved
+
+
+def _path_query(name: str):
+    """A function of PyCapioPath that takes a descriptor too, as the one of :mod:`os.path`."""
+    native, original = getattr(PyCapioPath, name), getattr(posixpath, name)
+
+    @wraps(original)
+    def query(path):
+        return original(path) if isinstance(path, int) else native(path)
+
+    return query
+
+
+# PyCapioPath takes the place of os.path. The functions that only work on the names are the original
+# ones, and so are those it does not implement, which reach CAPIO through the proxies of os
+_native_realpath = PyCapioPath.realpath
+_path_functions = {name: _path_query(name)
+                   for name in ("exists", "isfile", "isdir", "getsize", "getmtime")}
+_path_functions |= {"abspath": _abspath, "relpath": _relpath, "realpath": _realpath}
+for _name in ("basename", "dirname", "isabs", "join", "normcase", "normpath", "split", "splitext"):
+    _path_functions[_name] = getattr(posixpath, _name)
 for _name in vars(posixpath):
     if not _name.startswith("__") and not hasattr(PyCapioPath, _name):
-        _value = getattr(posixpath, _name)
-        setattr(PyCapioPath, _name, staticmethod(_value) if callable(_value) else _value)
+        _path_functions[_name] = getattr(posixpath, _name)
+for _name, _value in _path_functions.items():
+    setattr(PyCapioPath, _name, staticmethod(_value) if callable(_value) else _value)
+
+
+def _truncate(self, size=None):
+    """Change the size of the file to ``size`` bytes, by default up to the current position.
+
+    CAPIO cannot do it in memory, where it fails unless the file has that size already.
+    """
+    if not self.writable():
+        raise io.UnsupportedOperation("truncate")
+    if size is None:
+        size = self.tell()
+    if pycapio_variant() == "fs":
+        os.ftruncate(self.fileno(), size)
+    elif pycapio_fstat(self.fileno()).st_size != size:
+        raise io.UnsupportedOperation("CAPIO cannot change the size of a file in memory")
+    return size
+
+
+PyCapioTextIOWrapper.truncate = PyCapioBinaryIOWrapper.truncate = _truncate
 
 
 def _dump_context() -> dict[str, Any]:
@@ -83,6 +151,21 @@ def _restore_context(context: dict[str, Any]):
     """
     for name, original in context.items():
         _replace(name, original)
+    if builtins.open is not open_proxy:  # it still is, after a context inside another one
+        _replace_kept_open(open_proxy, _BUILTIN_STACK["builtins.open"])
+
+
+def _replace_kept_open(old, new):
+    """Replace the :func:`open` that some modules, if they are imported, took from the built-ins."""
+    kept = [(vars(sys.modules[module]), name) for module, name in (
+        ("bz2", "_builtin_open"), ("tarfile", "bltn_open"), ("tokenize", "_builtin_open"))
+        if module in sys.modules]
+    # numpy.savetxt and numpy.loadtxt
+    openers = getattr(sys.modules.get("numpy.lib._datasource"), "_file_openers", None)
+    kept.append((getattr(openers, "_file_openers", {}), None))
+    for namespace, name in kept:
+        if namespace.get(name) is old:
+            namespace[name] = new
 
 
 def _patch_context():
@@ -95,7 +178,11 @@ def _patch_context():
     """
     for name, (_, proxy) in _PATCHES.items():
         _replace(name, proxy)
+    _replace_kept_open(_BUILTIN_STACK["builtins.open"], open_proxy)
 
+
+_context_arguments: dict[str, str] = {}
+"""The names that the first :func:`CapioContext` of this process was given."""
 
 py_capio_initialized = False
 """bool: ``True`` once :func:`pycapio_init` has run in this process.
@@ -293,6 +380,42 @@ def chown_proxy(path, uid, gid, *, dir_fd=None, follow_symlinks=True):
     return pycapio_chown(path, uid, gid, follow_symlinks=follow_symlinks, **_given(dir_fd=dir_fd))
 
 
+def _in_memory(path, dir_fd=None) -> bool:
+    return pycapio_variant() == "memory" and _is_capio(path, dir_fd)
+
+
+def utime_proxy(path, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
+    """CAPIO-aware replacement for :func:`os.utime`.
+
+    CAPIO does not keep the times of the files in memory: the given ones are ignored, so that
+    :func:`shutil.copy2` works. Without any, it fails, and :meth:`pathlib.Path.touch` then creates
+    the file.
+    """
+    if _in_memory(path, dir_fd):
+        if times is None and ns is None:
+            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), path)
+        return None
+    if ns is not None:
+        return _BUILTIN_STACK["os.utime"](path, ns=ns, dir_fd=dir_fd,
+                                          follow_symlinks=follow_symlinks)
+    return _BUILTIN_STACK["os.utime"](path, times, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+
+def listxattr_proxy(path=None, *, follow_symlinks=True):
+    """CAPIO-aware replacement for :func:`os.listxattr`: files in memory have no attributes."""
+    if _in_memory(path):
+        return []
+    return _BUILTIN_STACK["os.listxattr"](path, follow_symlinks=follow_symlinks)
+
+
+def setxattr_proxy(path, attribute, value, flags=0, *, follow_symlinks=True):
+    """CAPIO-aware replacement for :func:`os.setxattr`, which files in memory do not support."""
+    if _in_memory(path):
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), path)
+    return _BUILTIN_STACK["os.setxattr"](path, attribute, value, flags,
+                                         follow_symlinks=follow_symlinks)
+
+
 def rmdir_proxy(path, *, dir_fd=None):
     """CAPIO-aware replacement for :func:`os.rmdir`."""
     if _is_capio(path, dir_fd):
@@ -407,6 +530,7 @@ def _make_patches() -> dict[str, tuple[Any, Any]]:
         "os.fork": (os, fork_proxy),
         "os.getcwd": (os, pycapio_getcwd),
         "os.listdir": (os, listdir_proxy),
+        "os.listxattr": (os, listxattr_proxy),
         "os.lstat": (os, lstat_proxy),
         "os.makedirs": (os, makedirs_proxy),
         "os.mkdir": (os, mkdir_proxy),
@@ -417,9 +541,11 @@ def _make_patches() -> dict[str, tuple[Any, Any]]:
         "os.rmdir": (os, rmdir_proxy),
         "os.scandir": (os, scandir_proxy),
         "os.sendfile": (os, sendfile_proxy),
+        "os.setxattr": (os, setxattr_proxy),
         "os.stat": (os, stat_proxy),
         "os.umask": (os, pycapio_umask),
         "os.unlink": (os, unlink_proxy),
+        "os.utime": (os, utime_proxy),
     }
     for name, native in {
         "os.close": pycapio_close,
@@ -460,16 +586,27 @@ def _path_or_descriptor_chdir(path):
 
     It goes through CAPIO also outside the CAPIO directory, to leave it.
     """
-    return pycapio_fchdir(path) if isinstance(path, int) else pycapio_chdir(path)
+    if isinstance(path, int):
+        return pycapio_fchdir(path)
+    if pycapio_variant() == "memory" and pycapio_is_capio_path("."):
+        path = _abspath(path)  # the kernel does not know the directory that the path starts from
+    return pycapio_chdir(path)
 
 
 _PATCHES = _make_patches()
 
 _BUILTIN_STACK = _dump_context()
 
+# Other modules, such as shutil, look here for what a function of os supports
+for _supported in (os.supports_dir_fd, os.supports_effective_ids, os.supports_fd,
+                   os.supports_follow_symlinks):
+    _supported.update([_proxy for _name, (_, _proxy) in _PATCHES.items()
+                       if _name.startswith("os.") and _name != "os.path"
+                       and _BUILTIN_STACK[_name] in _supported])
+
 __all__ = [name for name in globals() if not name.startswith("_")
            and name not in ("atexit", "builtins", "errno", "fcntl", "glob", "io", "os", "pathlib", "posixpath",
-                            "wraps", "Any")] \
+                            "sys", "warnings", "wraps", "Any")] \
           + ["CapioContext"]
 
 
@@ -510,8 +647,9 @@ def CapioContext(*,
             file. Empty string means no configuration file.
         await_server_timeout_seconds: How long to wait for the CAPIO server to
             become ready before giving up. Defaults to ``10``.
-        teardown_server: When ``True`` (default) the CAPIO server is torn down at
-            process exit.
+        teardown_server: When ``True`` (default) the CAPIO server, if this process
+            started it, is torn down at process exit. If other PyCAPIO processes
+            are using it, the last of them does it.
         variant: Where the files of the CAPIO directory are. ``"memory"``
             (default): in the memory of the server, and never on disk. ``"fs"``:
             in the directory itself, which must exist, while CAPIO makes the
@@ -535,7 +673,9 @@ def CapioContext(*,
         def wrapper(*args, **kwargs):
             os.environ["SILENT"] = "ON" if silent else "OFF"
 
-            global py_capio_initialized
+            global py_capio_initialized, _context_arguments
+            arguments = {"capio_dir": str(_abspath(capio_dir)), "app_name": app_name,
+                         "workflow_name": workflow_name}
             if not py_capio_initialized:
                 pycapio_init(CAPIO_DIR=capio_dir,
                              CAPIO_WORKFLOW_NAME=workflow_name,
@@ -545,10 +685,17 @@ def CapioContext(*,
                              await_server_timeout_seconds=await_server_timeout_seconds,
                              variant=variant)
                 py_capio_initialized = True
+                _context_arguments = arguments
                 atexit.register(pycapio_teardown, teardown_server)
             elif variant != pycapio_variant():
                 raise PyCAPIOException(f"This process already uses the {pycapio_variant()} variant "
                                        f"of CAPIO: it cannot use the {variant} one")
+            else:
+                for name, value in arguments.items():
+                    if value != _context_arguments.get(name, value):
+                        warnings.warn(f"{name}={value!r} is ignored: this process already uses CAPIO "
+                                      f"with {name}={_context_arguments[name]!r}, and cannot change "
+                                      "it. Use another process", RuntimeWarning, stacklevel=2)
 
             context = _dump_context()
             _patch_context()

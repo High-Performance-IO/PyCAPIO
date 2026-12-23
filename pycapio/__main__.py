@@ -13,12 +13,58 @@ Usage:
 """
 
 import argparse
+import importlib.util
 import os
 import runpy
+import stat
 import sys
 
-from pycapio import CapioContext
+from pycapio import CapioContext, _BUILTIN_STACK
 from ._pycapio import CAPIO_DEFAULT_APP_NAME, CAPIO_DEFAULT_WORKFLOW_NAME
+
+
+def _on_disk(check, *path):
+    """Whether a path on the file system passes ``check``, from :mod:`stat`.
+
+    Python reads the code from there, also in the CAPIO directory.
+    """
+    try:
+        return check(_BUILTIN_STACK["os.stat"](os.path.join(*path)).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def _run(target):
+    """Run a script, a directory or an importable module as ``__main__``, once.
+
+    Its exceptions, also :class:`SystemExit`, are left to Python, which prints the traceback.
+    """
+    name = target.rstrip("/")
+    if _on_disk(stat.S_ISDIR, target):
+        package = name.isidentifier() and _on_disk(stat.S_ISREG, target, "__init__.py")
+        for entry in ("__main__.py", "main.py"):
+            script = os.path.join(target, entry)
+            if _on_disk(stat.S_ISREG, script):
+                sys.path.insert(0, os.path.abspath(target))
+                if package and entry == "__main__.py":  # it may have relative imports
+                    sys.path.insert(1, os.path.abspath(os.path.dirname(name)))
+                    return runpy.run_module(name, run_name="__main__", alter_sys=True)
+                return runpy.run_path(script, run_name="__main__")
+    elif _on_disk(stat.S_ISREG, target):
+        script_dir = os.path.abspath(os.path.dirname(target))
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        return runpy.run_path(target, run_name="__main__")
+
+    if os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+    try:
+        found = importlib.util.find_spec(target) is not None
+    except (ImportError, ValueError):  # a parent package is missing, or this is not a name
+        found = False
+    if not found:
+        sys.exit(f"[[PyCAPIO]] {target} is not a file, nor a module that Python can import")
+    return runpy.run_module(target, run_name="__main__", alter_sys=True)
 
 
 def main():
@@ -44,12 +90,10 @@ def main():
         Remaining arguments forwarded verbatim to the target program via
         ``sys.argv``.--
 
-    The target is launched inside a :func:`pycapio.CapioContext`. Execution is
-    attempted first as a filesystem path with :func:`runpy.run_path` (handling
-    ``.py`` files and package directories that expose ``__main__.py`` or
-    ``main.py``); if that fails it is retried as an importable module with
-    :func:`runpy.run_module`. The process exit code mirrors the target's exit
-    status.
+    The target is launched inside a :func:`pycapio.CapioContext`: as a file, or a
+    directory that has ``__main__.py`` or ``main.py``, if there is one of that
+    name, and as an importable module otherwise. The exit code and the
+    traceback are those of the target.
     """
     parser = argparse.ArgumentParser(description="PyCAPIO module launcher")
     parser.add_argument("--capio-dir", help="CAPIO directory", default=".")
@@ -77,33 +121,7 @@ def main():
         print(f"[[PyCAPIO]] CAPIO_WORKFLOW_NAME={args.workflow_name}")
         print(f"[[PyCAPIO]] Launching \"{' '.join(sys.argv)}\"")
 
-        if os.path.isdir(target):
-            # locate standard entry points in a package
-            for entry in ["__main__.py", "main.py"]:
-                potential_main = os.path.join(target, entry)
-                if os.path.exists(potential_main):
-                    target = potential_main
-                    break
-
-        script_dir = os.path.abspath(os.path.dirname(target))
-        if script_dir not in sys.path:
-            sys.path.insert(0, script_dir)
-
-        try:
-            # try as a path (.py files and dirs with __main__.py)
-            runpy.run_path(target, run_name="__main__")
-        except (SystemExit, KeyboardInterrupt) as e:
-            sys.exit(getattr(e, 'code', 0))
-        except Exception as e:
-            # try as a module (pip-installed packages)
-            print(f"[[PyCAPIO]] Path execution failed: {e}. Trying as module...")
-            try:
-                runpy.run_module(args.script_path, run_name="__main__", alter_sys=True)
-            except SystemExit as e:
-                sys.exit(e.code)
-            except Exception as mod_e:
-                print(f"[[PyCAPIO]] Module execution failed: {mod_e}")
-                sys.exit(1)
+        _run(target)
 
     _pycapio_launcher()
 
