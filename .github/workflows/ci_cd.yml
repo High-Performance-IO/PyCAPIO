@@ -79,3 +79,11 @@ jobs:
           name: pycapio-py${{ matrix.python-version }}
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
+
+  comments:
+    name: "Check the Doxygen comments"
+    permissions:
+      contents: read
+    uses: High-Performance-IO/capio-tools/.github/workflows/check-comments.yml@master
+    with:
+      component: pycapio
