@@ -1,17 +1,15 @@
 /**
- * @file linux_on_macos.hpp
+ * @file macos.hpp
  * @brief The Linux names that the client of CAPIO uses, on macOS.
  *
  * CAPIO's posix component is written against the system calls of Linux. PyCAPIO compiles its
  * classes as they are, and hands every call to one function: on macOS that function is
- * linux_syscall(), which does with the calls of macOS what Linux does. The headers in this
- * directory stand in for those that macOS lacks, and for <sys/syscall.h>, whose numbers have
+ * linux_syscall(), which does with the calls of macOS what Linux does. The headers in
+ * interface/macos stand in for those that macOS lacks, and for <sys/syscall.h>, whose numbers have
  * another meaning there. Every file is compiled with this header included first.
  */
-#ifndef PYCAPIO_COMPAT_LINUX_ON_MACOS_HPP
-#define PYCAPIO_COMPAT_LINUX_ON_MACOS_HPP
-
-#ifdef __cplusplus
+#ifndef PYCAPIO_INTERFACE_MACOS_HPP
+#define PYCAPIO_INTERFACE_MACOS_HPP
 
 #include <cstdint>
 
@@ -170,5 +168,4 @@ long linux_syscall(long number, const long (&args)[6]);
 
 } // namespace pycapio::compat
 
-#endif // __cplusplus
-#endif // PYCAPIO_COMPAT_LINUX_ON_MACOS_HPP
+#endif // PYCAPIO_INTERFACE_MACOS_HPP

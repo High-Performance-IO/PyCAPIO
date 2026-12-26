@@ -77,16 +77,16 @@ if (CAPIO_LOG AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(PYCAPIO_LOG_ENABLED TRUE)
 endif ()
 
-# CAPIO's posix component is written for Linux: on macOS, include/compat/macos gives it the names it
-# uses, and src/compat runs its system calls
+# CAPIO's posix component is written for Linux: on macOS, include/interface/macos.hpp gives it the
+# names it uses, include/interface/macos the headers, and src/interface/macos.cpp runs its system calls
 set(PYCAPIO_COMPAT_SOURCES)
 set(PYCAPIO_COMPAT_INCLUDES "${CMAKE_SOURCE_DIR}/include/compat")
 set(PYCAPIO_COMPAT_OPTIONS)
 set(PYCAPIO_COMPAT_LIBRARIES rt)
 if (APPLE)
-    set(PYCAPIO_COMPAT_SOURCES "${CMAKE_SOURCE_DIR}/src/compat/linux_on_macos.cpp")
-    list(PREPEND PYCAPIO_COMPAT_INCLUDES "${CMAKE_SOURCE_DIR}/include/compat/macos")
-    set(PYCAPIO_COMPAT_OPTIONS "SHELL:-include linux_on_macos.hpp")
+    set(PYCAPIO_COMPAT_SOURCES "${CMAKE_SOURCE_DIR}/src/interface/macos.cpp")
+    list(PREPEND PYCAPIO_COMPAT_INCLUDES "${CMAKE_SOURCE_DIR}/include/interface/macos")
+    set(PYCAPIO_COMPAT_OPTIONS "SHELL:-include interface/macos.hpp")
     set(PYCAPIO_COMPAT_LIBRARIES)
     list(APPEND CAPIO_DEFINITIONS CAPIO_SYSCALL_TABLE_SIZE=512) # more than the numbers of the header
 endif ()
