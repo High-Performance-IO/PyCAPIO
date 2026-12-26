@@ -289,7 +289,7 @@ const std::string &CapioOsError::path() const noexcept { return _path; }
 const char *CapioOsError::what() const noexcept { return _message.c_str(); }
 
 StartupSemaphore::StartupSemaphore(const std::string &workflow_name)
-    : lock_to_check(PosixIpc::name(workflow_name + ".lock")) {
+    : lock_to_check(workflow_name + ".lock") {
     fp = shm_open(lock_to_check.c_str(), O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
 }
 

@@ -23,7 +23,7 @@ namespace {
 
 /// The size of a shared memory object, or -1 if it does not exist
 off_t shm_size(const std::string &name) {
-    const int fd = shm_open(PosixIpc::name(name).c_str(), O_RDONLY);
+    const int fd = shm_open(name.c_str(), O_RDONLY);
     if (fd == -1) {
         return errno == ENOENT ? -1 : 0;
     }
@@ -40,7 +40,7 @@ bool Platform::shm_exists(const std::string &name) { return shm_size(name) >= 0;
 bool Platform::shm_ready(const std::string &name) { return shm_size(name) > 0; }
 
 bool Platform::server_exists(const std::string &workflow) {
-    const int fd = shm_open(PosixIpc::name(workflow).c_str(), O_RDONLY);
+    const int fd = shm_open(workflow.c_str(), O_RDONLY);
     if (fd == -1) {
         return errno != ENOENT;
     }
@@ -58,9 +58,7 @@ bool Platform::server_exists(const std::string &workflow) {
     return server <= 0 || kill(server, 0) == 0 || errno != ESRCH;
 }
 
-void Platform::remove_stale_queue(const std::string &name) {
-    shm_unlink(PosixIpc::name(name).c_str());
-}
+void Platform::remove_stale_queue(const std::string &name) { shm_unlink(name.c_str()); }
 
 std::string Platform::shared_file(const std::string &name) {
     char directory[PATH_MAX]{};
