@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/High-Performance-IO/PyCAPIO/main/media/pycapio-logo.svg" alt="PyCAPIO logo" width="160">
+
 # PyCAPIO
 
 [![CI Tests](https://img.shields.io/github/actions/workflow/status/High-Performance-IO/PyCAPIO/ci_cd.yml?logo=githubactions&label=CI%20Tests)](https://github.com/High-Performance-IO/PyCAPIO/actions)
@@ -8,94 +10,53 @@
 requiring code modifications.
 PyCAPIO works by monkey patching built-in IO methods and classes, interfacing them natively with the CAPIO methodology.
 
----
-
-## Prerequisites
-
-Before installing PyCAPIO, ensure your system meets the following requirements:
-
-| Dependency      | Minimum Version / Notes                              |
-|:----------------|:-----------------------------------------------------|
-| **Python**      | $\ge$ 3.10 (including development libraries/headers) |
-| **MPI**         | A working MPI implementation (e.g., OpenMPI, MPICH)  |
-| **Build Tools** | CMake & GCC compilers                                |
-
-At Compile time, [CAPIO](https://github.com/High-Performance-IO/capio) is also fetched and compiled from source.
-
----
-
-### macOS (experimental)
-
-macOS needs a CAPIO with the macOS port, which the pinned release does not have yet. Point the
-build at a checkout of it:
-
-```bash
-pip install . -C cmake.define.FETCHCONTENT_SOURCE_DIR_CAPIO=/path/to/capio
-```
-
-Only the memory variant of CAPIO is supported, from a single thread per process. As on Linux, a
-`stat` of a file that does not exist waits for a producer to create it.
-
 ## Installation
 
-### From PyPI (Recommended)
-
-PyCAPIO is available as prebuilt wheels on PyPI. You can install it inside a virtual environment:
+PyCAPIO needs Python 3.10 or later.
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate
 pip install pycapio
 ```
 
-### From Source
+There are prebuilt packages for Linux. On macOS, where PyCAPIO is experimental, `pip` builds it from source: that needs
+Xcode's command line tools and CMake.
 
-To build and install PyCAPIO from the source repository:
+## Quick start
+
+Run a whole workflow step through CAPIO:
 
 ```bash
-git clone https://github.com/High-Performance-IO/PyCAPIO.git
-cd PyCAPIO
-python3 -m venv venv
-source venv/bin/activate
-pip install .
+pycapio --capio-dir ./dir --app-name app --workflow-name ./workflow my_step.py
 ```
 
-## Usage
+Or only the I/O of one function:
 
-1. Global Interception (CLI)
-   PyCAPIO can be invoked via the command line to inject streaming capabilities across your entire workflow step:
-    ```bash
-   pycapio --capio-dir ./dir --app-name app --workflow-name ./workflow my_step.py
-   ```
-2. Fine-Grained Interception (CapioContext)
-   For precise control over which regions handle interception, use the CapioContext decorator. Only I/O operations
-   executed inside this context will be intercepted by CAPIO.
-    ```python
-    from pycapio import CapioContext
-    
-    
-    @CapioContext(capio_dir=".", app_name="reader", workflow_name="example_workflow")
-    def read(path):
-        with open(path, "r") as f:
-            data = f.read()
-            return data
-    
-    # Only I/O within this function call is intercepted
-    data = read("example.txt")
-    ```
-3. PyCAPIO internal
-   It is finally possible to use PyCAPIO's internal methods to intercept I/O operations. To do this, simply import the
-   PyCAPIO internal module and use its methods.
-    ```python
-   from pycapio.internals import *
-   ```
-   This will import all the necessary methods and classes that can be used to develop custom IO modules which will
-   interface directly with the CAPIO server.
+```python
+from pycapio import CapioContext
 
-# Important Notes
+
+@CapioContext(capio_dir=".", app_name="reader", workflow_name="example_workflow")
+def read(path):
+    with open(path, "r") as f:
+        return f.read()
+
+
+data = read("example.txt")
+```
+
+The files of the CAPIO directory stay in the memory of the CAPIO server. With `--variant fs`, or `variant="fs"` in
+`CapioContext`, they are in the directory itself. All the applications of a workflow must use the same variant.
 
 > [!IMPORTANT]
-> PyCAPIO natively intercepts I/O operations that use Python's built-in methods. If your script relies on external libraries compiled into shared objects (.so files), please bypass Python-level interception and use the standard LD_PRELOAD approach for CAPIO instead.
+> PyCAPIO intercepts the I/O that uses Python's built-in methods. For a script that relies on external libraries compiled
+> into shared objects (`.so` files), use the `LD_PRELOAD` approach of CAPIO instead.
+
+## Documentation
+
+- [User guide](https://capio.hpc4ai.it/docs/pycapio/pycapio_user.html): installation, build from source, usage and the two variants
+- [Developer guide](https://capio.hpc4ai.it/docs/pycapio/pycapio_developer.html): native layer and source code reference
+
+The pages are in [capio-tools](https://github.com/High-Performance-IO/capio-tools/tree/master/manual/pycapio).
 
 # Team
 

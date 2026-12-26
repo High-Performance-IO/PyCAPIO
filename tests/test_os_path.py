@@ -18,13 +18,26 @@ def test_join_basic():
 def test_join_empty_operands():
     assert PyCapioPath.join("", "") == ""
     assert PyCapioPath.join("", "b") == "b"
-    assert PyCapioPath.join("a", "") == "a"
+    assert PyCapioPath.join("a", "") == "a/"
 
 
-def test_splitext_returns_stem_and_extension():
-    # wrapper returns the stem, not the full root
-    assert PyCapioPath.splitext("/tmp/a/b.txt") == ("b", ".txt")
-    assert PyCapioPath.splitext("/tmp/a/noext") == ("noext", "")
+def test_splitext():
+    assert PyCapioPath.splitext("/tmp/a/b.txt") == ("/tmp/a/b", ".txt")
+    assert PyCapioPath.splitext("/tmp/a/noext") == ("/tmp/a/noext", "")
+
+
+def test_same_as_python():
+    names = ("", ".", "/", "a", "a/", "a//b/../c.tar.gz", "/tmp/a/b.txt", "../x", ".hidden", "/usr/bin")
+    for name in names + tuple(map(os.fsencode, names)):
+        for function in ("basename", "dirname", "split", "splitext", "normpath", "abspath", "isabs",
+                         "realpath", "exists", "isdir"):
+            assert getattr(PyCapioPath, function)(name) == getattr(os.path, function)(name), \
+                (function, name)
+        assert PyCapioPath.join(name, name[:0], name) == os.path.join(name, name[:0], name)
+        if name:
+            assert PyCapioPath.relpath(name) == os.path.relpath(name)
+            assert PyCapioPath.relpath(name, name) == os.path.relpath(name, name)
+    assert PyCapioPath.realpath("/usr/bin", strict=True) == os.path.realpath("/usr/bin")
 
 
 def test_isabs():
@@ -34,6 +47,11 @@ def test_isabs():
 
 def test_normpath_collapses_dotdot():
     assert PyCapioPath.normpath("/tmp/a/../b") == "/tmp/b"
+
+
+def test_abspath():
+    for path in ("", ".", "a/../b", "/tmp/a/", "/", "x/"):
+        assert PyCapioPath.abspath(path) == os.path.abspath(path)
 
 
 def test_split_into_head_and_tail():
@@ -51,7 +69,7 @@ def test_relpath():
 def test_exists_and_isfile_for_written_file(capio):
     path = f"{capio}/ospath_file.dat"
 
-    fd = pycapio_open(path, FILE_MODES["O_CREAT"], 0o777)
+    fd = pycapio_open(path, FILE_MODES["O_CREAT"] | FILE_MODES["O_WRONLY"], 0o777)
     assert fd != -1
     from pycapio.internals import PyCapioTextIOWrapper
 

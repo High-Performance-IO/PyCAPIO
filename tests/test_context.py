@@ -2,8 +2,11 @@ import builtins
 import io
 import os
 
+import pytest
+
 import pycapio
 from pycapio import CapioContext, PyCapioPath
+from utils import APP, CAPIO_DIR, WORKFLOW
 
 
 def test_capio_context_patches_restores_and_streams():
@@ -17,7 +20,7 @@ def test_capio_context_patches_restores_and_streams():
 
     seen = {}
 
-    @CapioContext(capio_dir="/tmp", app_name="ctx", workflow_name="ctx_wf")
+    @CapioContext(capio_dir=CAPIO_DIR, app_name=APP, workflow_name=WORKFLOW)
     def do_io():
         seen["builtins.open"] = builtins.open
         seen["os.mkdir"] = os.mkdir
@@ -53,3 +56,13 @@ def test_capio_context_patches_restores_and_streams():
     assert os.listdir is original_seen["os.listdir"]
     assert os.path is original_seen["os.path"]
 
+
+def test_other_arguments_are_not_ignored_silently(context, tmp_path, recwarn):
+    @context
+    def outer():
+        same = dict(capio_dir=CAPIO_DIR, app_name=APP, workflow_name=WORKFLOW)
+        CapioContext(**same)(lambda: None)()
+        assert not [w for w in recwarn if w.category is RuntimeWarning]
+        for name, value in (("capio_dir", str(tmp_path)), ("app_name", "x"), ("workflow_name", "x")):
+            with pytest.warns(RuntimeWarning, match=f"{name}=.*is ignored"):
+                CapioContext(**same | {name: value})(lambda: None)()

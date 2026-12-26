@@ -2,13 +2,10 @@
 #define LIBCAPIO_SCANDIR_ITERATOR_WRAPPER_HPP
 
 #include <cstdint>
-#include <dirent.h>
-#ifdef __APPLE__
-#include "common/dirent.hpp"
-using dirent64 = linux_dirent64; // the records that the CAPIO server sends
-#endif
 #include <filesystem>
 #include <string>
+
+#include <sys/types.h>
 
 /**
  * @brief A single entry produced while scanning a CAPIO directory.
@@ -19,14 +16,20 @@ using dirent64 = linux_dirent64; // the records that the CAPIO server sends
 class CapioDirEntry {
     std::filesystem::path base_path;
     std::string name_;
-    ino64_t ino_;
+    uint64_t ino_;
     unsigned char type_;
 
+    /// @brief Whether the entry has the file type @p format (@c S_IF*).
+    [[nodiscard]] bool has_type(unsigned char type, mode_t format, bool follow_symlinks) const;
+
   public:
-    /// @brief Construct from a directory base path and a raw @c dirent64 record.
+    /// @brief Construct from a directory base path and the fields of a directory record.
     /// @param base Directory that contains the entry.
-    /// @param ent  Raw directory record returned by CAPIO.
-    CapioDirEntry(const std::filesystem::path &base, const dirent64 &ent);
+    /// @param name Name of the entry.
+    /// @param ino  Inode number.
+    /// @param type Type of the entry (@c DT_*).
+    CapioDirEntry(const std::filesystem::path &base, std::string name, uint64_t ino,
+                  unsigned char type);
 
     /// @brief Entry name (final path component).
     [[nodiscard]] std::string name() const;
@@ -59,7 +62,8 @@ class CapioDirEntry {
 class ScandirIteratorWrapper {
     std::filesystem::path path;
     int file_descriptor = -1;
-    bool finished       = false;
+    std::string buffer;  ///< Records read from the directory
+    size_t position = 0; ///< Next record in the buffer
 
   public:
     /// @brief Open @p path for scanning.

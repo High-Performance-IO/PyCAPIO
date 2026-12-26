@@ -1,13 +1,51 @@
 #ifndef PYCAPIO_LIBCAPIO_HPP
 #define PYCAPIO_LIBCAPIO_HPP
-#include <dirent.h>
-#ifdef __APPLE__
-#include "common/dirent.hpp"
-using dirent64 = linux_dirent64; // the records that the CAPIO server sends
-#endif
+
+#include <exception>
 #include <filesystem>
+#include <stdexcept>
+#include <string>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 #include "common/constants.hpp"
+
+/**
+ * @brief A failed CAPIO call, raised in Python as the matching subclass of @c OSError.
+ */
+class CapioOsError final : public std::exception {
+    int _code;
+    std::string _path;
+    std::string _message;
+
+  public:
+    /// @brief Construct from an error code.
+    /// @param code Positive @c errno value.
+    /// @param path Path the call was about, empty if none.
+    explicit CapioOsError(int code, std::string path = "");
+
+    /// @brief The @c errno value.
+    [[nodiscard]] int code() const noexcept;
+
+    /// @brief The path the call was about, empty if none.
+    [[nodiscard]] const std::string &path() const noexcept;
+
+    /// @brief Description of the error code.
+    [[nodiscard]] const char *what() const noexcept override;
+};
+
+/**
+ * @brief A call that the variant in use does not support on CAPIO files, raised in Python as
+ * @c NotImplementedError. It is visible because the libraries of the client throw it, and the
+ * module catches it.
+ */
+class __attribute__((visibility("default"))) CapioUnsupportedError final
+    : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
 
 /**
  * @brief RAII guard that serialises CAPIO server startup across processes.
@@ -18,8 +56,8 @@ using dirent64 = linux_dirent64; // the records that the CAPIO server sends
  * process is the one responsible for starting the server.
  */
 class StartupSemaphore final {
-    int fp;                            ///< File descriptor backing the lock.
-    const std::string lock_to_check;  ///< Path of the workflow lock file.
+    int fp;                          ///< File descriptor backing the lock.
+    const std::string lock_to_check; ///< Name of the workflow lock.
 
   public:
     /// @brief Acquire the startup lock for @p workflow_name.
@@ -29,112 +67,191 @@ class StartupSemaphore final {
     /// @brief Release the startup lock.
     ~StartupSemaphore();
 
+    StartupSemaphore(const StartupSemaphore &)            = delete;
+    StartupSemaphore &operator=(const StartupSemaphore &) = delete;
+
     /// @brief Report whether this process should start the CAPIO server.
     /// @return @c true if this process holds the right to bootstrap the server.
     explicit operator bool() const;
 };
 
-/**
- * @brief Start the CAPIO server process for a workflow and wait until it is ready.
- * @param CAPIO_DIR Root directory managed by CAPIO.
- * @param CAPIO_WORKFLOW_NAME Logical workflow name reported to CAPIO.
- * @param capio_server_exec_path Path or name of the CAPIO server executable.
- * @param capio_cl_config Optional path to a CAPIO-CL configuration file.
- * @param await_server_timeout_seconds Seconds to wait for the server to be ready.
- * @return Status code (0 on success).
- */
-int bootstrap_capio_server(const std::filesystem::path &CAPIO_DIR,
-                           const std::string &CAPIO_WORKFLOW_NAME,
-                           const std::string &capio_server_exec_path,
-                           const std::string &capio_cl_config, int await_server_timeout_seconds);
+/// @brief Default time, in seconds, a server is given to become ready.
+constexpr int PYCAPIO_DEFAULT_SERVER_TIMEOUT = 10;
+
+/// @brief The variant that keeps CAPIO files in the memory of the server.
+constexpr char PYCAPIO_MEMORY_VARIANT[] = "memory";
+
+/// @brief The variant that keeps CAPIO files on the file system.
+constexpr char PYCAPIO_FS_VARIANT[] = "fs";
 
 /**
  * @brief Initialise CAPIO and start or attach to the CAPIO server.
+ *
+ * The CAPIO client reads its directory, workflow and application name once per process, so a
+ * process that initialises CAPIO again must use the same ones. The environment variables
+ * @c CAPIO_DIR, @c CAPIO_APP_NAME and @c CAPIO_WORKFLOW_NAME win over the arguments.
+ *
  * @param CAPIO_DIR Root directory managed by CAPIO.
  * @param CAPIO_APP_NAME Logical application name reported to CAPIO.
  * @param CAPIO_WORKFLOW_NAME Logical workflow name reported to CAPIO.
  * @param capio_server_exec_path Path or name of the CAPIO server executable.
  * @param capio_cl_config Optional path to a CAPIO-CL configuration file.
  * @param await_server_timeout_seconds Seconds to wait for the server to be ready.
- * @return Status code (0 on success).
+ * @param variant @c "memory" or @c "fs": where CAPIO files are. All the applications of a workflow
+ * must use the same: the server refuses another one, and CAPIO then ends the process.
+ * @return The PID of the server if this process started it, -1 otherwise.
  */
 int libcapio_init(const std::filesystem::path &CAPIO_DIR    = ".",
                   const std::string &CAPIO_APP_NAME         = CAPIO_DEFAULT_APP_NAME,
                   const std::string &CAPIO_WORKFLOW_NAME    = CAPIO_DEFAULT_WORKFLOW_NAME,
                   const std::string &capio_server_exec_path = "capio_server",
-                  const std::string &capio_cl_config = "", int await_server_timeout_seconds = 2);
+                  const std::string &capio_cl_config        = "",
+                  int await_server_timeout_seconds          = PYCAPIO_DEFAULT_SERVER_TIMEOUT,
+                  const std::string &variant                = PYCAPIO_MEMORY_VARIANT);
 
 /**
- * @brief Tear down CAPIO, optionally stopping the server process.
- * @param teardown_server When @c true, also shut down the CAPIO server.
+ * @brief Tell the server that this process is done, and optionally stop the server.
+ * @param teardown_server When @c true, and this process started the server, also shut it down once
+ * no PyCAPIO process uses it: now, or when the last of them disconnects.
  */
 void libcapio_teardown(bool teardown_server = false);
 
-/**
- * @brief Open a CAPIO-managed file.
- * @param path File path inside the CAPIO directory.
- * @param flags POSIX open flags (see @c FILE_MODES on the Python side).
- * @param mode Permission bits applied when the file is created.
- * @return A file descriptor on success.
- */
-int libcapio_open(const char *path, int flags, mode_t mode = 0);
+/// @brief Whether CAPIO is initialised in this process.
+bool libcapio_is_initialized();
+
+/// @brief The variant this process uses, empty before the first initialisation.
+std::string libcapio_variant();
+
+/// @brief Whether CAPIO is initialised, and keeps its files in the memory of the server.
+bool libcapio_in_memory();
+
+/// @brief The resolved CAPIO directory.
+std::filesystem::path libcapio_get_capio_dir();
 
 /**
- * @brief Read up to @p size bytes from a CAPIO file descriptor.
- * @param fd Open CAPIO file descriptor.
- * @param buf Destination buffer of at least @p size bytes.
- * @param size Maximum number of bytes to read.
- * @return The number of bytes read, @c 0 at EOF, or a negative value on error.
+ * @brief Issue a system call through CAPIO.
+ *
+ * Does what the hook of CAPIO's interception library does for an intercepted call: the handler
+ * that CAPIO registers for @p number runs it or, when CAPIO does not handle the call, the kernel.
+ * All the other functions of this file are built on this one.
+ *
+ * The threads of the process share one CAPIO client, as they share their descriptors: one call at
+ * a time talks to the server.
+ *
+ * @param number Number of the system call (@c SYS_*).
+ * @param arg0 First argument, as the kernel takes it.
+ * @param arg1 Second argument.
+ * @param arg2 Third argument.
+ * @param arg3 Fourth argument.
+ * @param arg4 Fifth argument.
+ * @param arg5 Sixth argument.
+ * @return The result of the call, or the negated @c errno value on error.
+ */
+long libcapio_syscall(long number, long arg0 = 0, long arg1 = 0, long arg2 = 0, long arg3 = 0,
+                      long arg4 = 0, long arg5 = 0);
+
+/**
+ * @brief Whether CAPIO handles a path.
+ * @param path Path to check.
+ * @param dirfd Directory a relative @p path starts from, @c AT_FDCWD for the current one.
+ */
+bool libcapio_is_capio_path(const std::filesystem::path &path, int dirfd = AT_FDCWD);
+
+/// @brief Whether @p fd is a descriptor of a CAPIO file.
+bool libcapio_is_capio_fd(int fd);
+
+/// @brief The path of the CAPIO file of @p fd.
+std::string libcapio_fd_path(int fd);
+
+/**
+ * @brief The path to give to a CAPIO handler.
+ *
+ * CAPIO finds the path of a directory descriptor and the current directory with system calls it
+ * expects to intercept. PyCAPIO does not intercept them, so it resolves a path of CAPIO first.
+ *
+ * @param path Path to resolve.
+ * @param dirfd Directory a relative @p path starts from.
+ * @return The absolute path if it is inside the CAPIO directory, @p path unchanged otherwise.
+ */
+std::string libcapio_resolve(const std::filesystem::path &path, int dirfd = AT_FDCWD);
+
+/**
+ * @brief Open a file.
+ * @param path File path.
+ * @param flags POSIX open flags (see @c FILE_MODES on the Python side).
+ * @param mode Permission bits applied when the file is created.
+ * @param dirfd Directory a relative @p path starts from.
+ * @return A file descriptor, or the negated @c errno value on error.
+ */
+int libcapio_open(const std::filesystem::path &path, int flags, mode_t mode = 0777,
+                  int dirfd = AT_FDCWD);
+
+/**
+ * @brief Read up to @p size bytes from a file descriptor.
+ * @return The number of bytes read, @c 0 at EOF, or the negated @c errno value on error.
  */
 long libcapio_read(int fd, char *buf, size_t size);
 
 /**
- * @brief Write @p size bytes to a CAPIO file descriptor.
- * @param fd Open CAPIO file descriptor.
- * @param buf Source buffer holding the data to write.
- * @param size Number of bytes to write.
- * @return The number of bytes written, or a negative value on error.
+ * @brief Write @p size bytes to a file descriptor.
+ * @return The number of bytes written, or the negated @c errno value on error.
  */
 long libcapio_write(int fd, const char *buf, size_t size);
 
 /**
- * @brief Close a CAPIO file descriptor.
- * @param fd File descriptor to close.
- * @return @c 0 on success or a negative value on error.
+ * @brief Close a file descriptor.
+ * @return @c 0 on success, or the negated @c errno value on error.
  */
 long libcapio_close(int fd);
 
 /**
- * @brief Read the next directory entry from a CAPIO directory descriptor.
- * @param fd Open CAPIO directory descriptor.
- * @param entry Output parameter that receives the next entry.
- * @return A positive value when an entry was read, @c 0 at the end of the
- *         directory, or a negative value on error.
+ * @brief Read directory entries, as @c getdents64 returns them.
+ * @param fd Open directory descriptor.
+ * @param buf Destination of the @c linux_dirent64 records.
+ * @param size Size of @p buf.
+ * @return The bytes read, @c 0 at the end of the directory, or the negated @c errno value.
  */
-long libcapio_readdir(int fd, dirent64 *entry);
+long libcapio_getdents(int fd, char *buf, size_t size);
 
 /**
- * @brief Create a directory inside the CAPIO directory.
- * @param path Directory path to create.
- * @param mode Permission bits for the new directory.
- */
-long libcapio_mkdir(const char *path, int mode);
-
-/**
- * @brief Reposition the offset of a CAPIO file descriptor.
- * @param fd Open CAPIO file descriptor.
+ * @brief Reposition the offset of a file descriptor.
+ * @param fd Open file descriptor.
  * @param offset Byte offset relative to @p whence.
- * @param whence Reference point (@c SEEK_SET, @c SEEK_CUR or @c SEEK_END).
- * @return The resulting absolute offset, or a negative value on error.
+ * @param whence Reference point (@c SEEK_SET, @c SEEK_CUR, @c SEEK_END, ...).
+ * @return The resulting absolute offset, or the negated @c errno value on error.
  */
 long libcapio_lseek(int fd, long offset, int whence);
 
 /**
- * @brief Retrieve metadata for a CAPIO-managed path.
+ * @brief Retrieve the metadata of a path.
  * @param path Path to stat.
  * @param statbuf Output parameter that receives the file metadata.
- * @return @c 0 on success or a negative value on error.
+ * @param flags @c AT_SYMLINK_NOFOLLOW to not follow symbolic links.
+ * @param dirfd Directory a relative @p path starts from.
+ * @return @c 0 on success, or the negated @c errno value on error.
  */
-long libcapio_stat(const char *path, struct stat *statbuf);
+long libcapio_stat(const std::filesystem::path &path, struct stat *statbuf, int flags = 0,
+                   int dirfd = AT_FDCWD);
+
+/**
+ * @brief Send the server the data still in the write cache.
+ */
+void libcapio_flush();
+
+/**
+ * @brief Make what was written to a file durable. A CAPIO file in memory is sent to the server.
+ * @return @c 0 on success, or the negated @c errno value on error.
+ */
+long libcapio_fsync(int fd);
+
+/// @brief Before a fork that is followed by libcapio_fork_parent() in the parent.
+void libcapio_fork_prepare();
+
+/// @brief In the parent, after a fork: give the child the descriptors it inherited.
+/// @param child PID of the child, or a negative value if the fork failed.
+void libcapio_fork_parent(int child);
+
+/// @brief In the child of any fork: it becomes a new CAPIO client at its first call.
+void libcapio_fork_child();
 
 #endif // PYCAPIO_LIBCAPIO_HPP

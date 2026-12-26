@@ -4,16 +4,16 @@
     {
       "name" : "producer",
       "input_stream" : [],
-      "output_stream" : ["/tmp/*"],
+      "output_stream" : ["*"],
       "streaming" : [
         {
-          "dirname" : ["/tmp"],
+          "dirname" : ["/"],
           "committed" : "on_close",
           "n_files" : 4,
           "mode" : "no_update"
         },
         {
-          "name" : ["/tmp/*"],
+          "name" : ["*"],
           "committed" : "on_close",
           "mode" : "no_update"
         }
@@ -21,7 +21,7 @@
     },
     {
       "name" : "reader",
-      "input_stream" : ["/tmp"],
+      "input_stream" : ["/"],
       "output_stream" : [],
       "streaming" : []
     }
