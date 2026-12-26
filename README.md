@@ -18,6 +18,9 @@ PyCAPIO needs Python 3.10 or later.
 pip install pycapio
 ```
 
+There are prebuilt packages for Linux. On macOS, where PyCAPIO is experimental, `pip` builds it from source: that needs
+Xcode's command line tools and CMake.
+
 ## Quick start
 
 Run a whole workflow step through CAPIO:

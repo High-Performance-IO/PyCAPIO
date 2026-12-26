@@ -33,11 +33,16 @@ template <typename T> inline long syscall_arg(T value) {
  * @brief Issue a raw system call.
  *
  * Like syscall_intercept's syscall_no_intercept(), and unlike glibc's syscall(), failures are
- * reported by returning the negated error code (-errno) instead of -1.
+ * reported by returning the negated error code (-errno) instead of -1. On macOS the call is run by
+ * linux_syscall().
  */
 template <typename... Args> inline long syscall_no_intercept(long syscall_number, Args... args) {
+#ifdef __APPLE__
+    return linux_syscall(syscall_number, {syscall_arg(args)...});
+#else
     const long result = ::syscall(syscall_number, syscall_arg(args)...);
     return result == -1 ? -errno : result;
+#endif
 }
 
 /// @brief The same, as the C variadic function that CALF's logger keeps a pointer to.

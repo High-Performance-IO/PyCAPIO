@@ -4,30 +4,41 @@ from utils import *
 
 def test_init():
     assert not is_capio_running()
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
     pycapio_teardown()
     kill_capio_server()
     assert not is_capio_running()
 
 
+def test_sessions_do_not_keep_descriptors():
+    """On macOS a semaphore is a descriptor, and a process has 256 of them by default."""
+    opened = []
+    for _ in range(4):
+        pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
+        pycapio_teardown()
+        kill_capio_server()
+        opened.append(psutil.Process().num_fds())
+    assert opened[-1] == opened[0]
+
+
 def test_open():
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
-    fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_CREAT"], 0o777)
+    fd = pycapio_open(f"{CAPIO_DIR}/test.dat", FILE_MODES["O_CREAT"] | FILE_MODES["O_WRONLY"], 0o777)
     assert fd != -1
-    assert not os.path.exists("/tmp/test.dat")
+    assert not os.path.exists(f"{CAPIO_DIR}/test.dat")
     pycapio_teardown()
     kill_capio_server()
     assert not is_capio_running()
 
 
 def test_text_io_wrapper():
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
-    fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_CREAT"], 0o777)
+    fd = pycapio_open(f"{CAPIO_DIR}/test.dat", FILE_MODES["O_CREAT"] | FILE_MODES["O_WRONLY"], 0o777)
     assert fd != -1
-    assert not os.path.exists("/tmp/test.dat")
+    assert not os.path.exists(f"{CAPIO_DIR}/test.dat")
 
     wrapper = PyCapioTextIOWrapper(fd)
 
@@ -45,9 +56,9 @@ def test_text_io_wrapper():
 
     del wrapper
 
-    fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_RDONLY"], 0o777)
+    fd = pycapio_open(f"{CAPIO_DIR}/test.dat", FILE_MODES["O_RDONLY"], 0o777)
     assert fd != -1
-    assert not os.path.exists("/tmp/test.dat")
+    assert not os.path.exists(f"{CAPIO_DIR}/test.dat")
 
     wrapper_read = PyCapioTextIOWrapper(fd)
     assert BUFFER == wrapper_read.read()
@@ -58,11 +69,11 @@ def test_text_io_wrapper():
 
 
 def test_binary_io_wrapper():
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
-    fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_CREAT"], 0o777)
+    fd = pycapio_open(f"{CAPIO_DIR}/test.dat", FILE_MODES["O_CREAT"] | FILE_MODES["O_WRONLY"], 0o777)
     assert fd != -1
-    assert not os.path.exists("/tmp/test.dat")
+    assert not os.path.exists(f"{CAPIO_DIR}/test.dat")
 
     wrapper = PyCapioBinaryIOWrapper(fd)
 
@@ -80,9 +91,9 @@ def test_binary_io_wrapper():
 
     del wrapper
 
-    fd = pycapio_open("/tmp/test.dat", FILE_MODES["O_RDONLY"], 0o777)
+    fd = pycapio_open(f"{CAPIO_DIR}/test.dat", FILE_MODES["O_RDONLY"], 0o777)
     assert fd != -1
-    assert not os.path.exists("/tmp/test.dat")
+    assert not os.path.exists(f"{CAPIO_DIR}/test.dat")
 
     wrapper_read = PyCapioBinaryIOWrapper(fd)
     assert BUFFER == wrapper_read.read()

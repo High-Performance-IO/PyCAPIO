@@ -51,7 +51,7 @@ def test_calls_that_the_kernel_runs(context):
         assert os.path.getsize(ROOT / "sent") == 10
         with pytest.raises(OSError) as error:
             pycapio_getxattr(path, "user.missing")
-        assert error.value.errno in (errno.ENODATA, errno.ENOTSUP)
+        assert error.value.errno in (errno.ENODATA, errno.ENOTSUP, getattr(errno, "ENOATTR", None))
         duplicate = os.dup(fd)
         assert pycapio_is_capio_fd(duplicate)
         os.close(fd)

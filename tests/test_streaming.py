@@ -1,15 +1,15 @@
 """A producer and a consumer in separate processes, with a CAPIO-CL configuration."""
 import json
 import os
-import pathlib
 import subprocess
 import sys
 import textwrap
 
+import psutil
 import pytest
 
 from pycapio.internals import pycapio_init, pycapio_teardown
-from utils import WORKFLOW
+from utils import CAPIO_DIR, WORKFLOW, clients_file, server_ready, shm_exists
 
 HEADER = """
 import os, sys, time
@@ -21,6 +21,10 @@ def step(name):
                         variant=os.environ["STREAM_VARIANT"])
 
 path = os.path.join(os.environ["STREAM_DIR"], os.environ["STREAM_FILE"])
+
+def say(text):
+    print("@" + text, flush=True)
+
 FIRST = 256 * 1024  # a line of the cache of CAPIO: a reader is sent no less, before the commit
 """
 
@@ -30,7 +34,7 @@ def produce():
     with open(path, "wb") as f:
         f.write(b"a" * FIRST)
         f.flush()
-        print("first", flush=True)
+        say("first")
         sys.stdin.readline()  # the test lets it finish
         f.write(b"b" * 1_000_000)
 produce()
@@ -40,22 +44,22 @@ CONSUMER = HEADER + """
 @step("consumer")
 def consume():
     with open(path, "rb") as f:
-        print("opened", flush=True)
+        say("opened")
         first = f.read(FIRST)
         assert first == b"a" * FIRST
-        print("first", flush=True)
+        say("first")
         rest = f.read()
         assert rest == b"b" * 1_000_000, len(rest)
-        print("done", flush=True)
+        say("done")
 consume()
 """
 
 
 def lines(process):
-    """The next line that the script printed, without those of CAPIO"""
+    """What the script gave to say(), without the log of the server, which may split its lines"""
     for line in process.stdout:
-        if not line.startswith("["):
-            yield line.strip()
+        if "@" in line:
+            yield line.rpartition("@")[2].strip()
 
 
 @pytest.mark.parametrize("variant", ["memory", "fs"])
@@ -123,7 +127,7 @@ def test_producer_consumer(tmp_path, fire, variant):
 def wait_for_server(workflow):
     import time
     deadline = time.monotonic() + 10
-    while not os.path.exists(f"/dev/shm/{workflow}_request_buffer"):
+    while not server_ready(workflow):
         assert time.monotonic() < deadline
         time.sleep(0.01)
 
@@ -131,21 +135,20 @@ def wait_for_server(workflow):
 def test_server_starts_with_configuration(tmp_path):
     config = tmp_path / "capio_cl.json"
     config.write_text(json.dumps({"name": WORKFLOW, "IO_Graph": []}))
-    pid = pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME="test",
+    pid = pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME="test",
                        capio_cl_configuration_file=str(config))
-    with open(f"/proc/{pid}/cmdline") as f:
-        assert f"capiocl.config_path={config}" in f.read()
+    assert f"capiocl.config_path={config}" in psutil.Process(pid).cmdline()
     pycapio_teardown(True)
-    assert not os.path.exists(f"/proc/{pid}")
+    assert not psutil.pid_exists(pid)
 
 
 def test_server_that_fails(tmp_path):
     from pycapio.internals import PyCAPIOException
     with pytest.raises(PyCAPIOException, match="exited while starting"):
-        pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME="test",
+        pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME="test",
                      capio_cl_configuration_file=str(tmp_path / "missing.json"))
     with pytest.raises(PyCAPIOException, match="locate"):
-        pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME="test",
+        pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME="test",
                      capio_server_exec_path="no-such-server")
 
 
@@ -215,13 +218,13 @@ def test_server_outlives_the_step_that_started_it(tmp_path, variant):
     script = HEADER.replace("teardown_server=False", "teardown_server=True") + """
 @step(sys.argv[1])
 def run():
-    print("ready", flush=True)
+    say("ready")
     sys.stdin.readline()
     if sys.argv[1] == "second":
         with open(path, "w") as f:
             f.write("after the first one")
         with open(path) as f:
-            print(f.read(), flush=True)
+            say(f.read())
 run()
 """
     steps = []
@@ -233,7 +236,7 @@ run()
         # Not communicate(), which waits for the server too: it writes to the output of the first
         steps[0].stdin.close()
         assert steps[0].wait(20) == 0
-        assert os.path.exists(f"/dev/shm/{workflow}")
+        assert shm_exists(workflow)
         steps[1].stdin.close()
         assert next(lines(steps[1])) == "after the first one"
         assert steps[1].wait(20) == 0
@@ -242,8 +245,8 @@ run()
             step.kill()
             step.wait()
             step.stdout.close()
-    assert not os.path.exists(f"/dev/shm/{workflow}")
-    assert not os.path.exists(f"/dev/shm/{workflow}_pycapio_clients")
+    assert not shm_exists(workflow)
+    assert not clients_file(workflow).exists()
 
 
 def test_variants_cannot_be_mixed(tmp_path):
@@ -263,7 +266,7 @@ def test_variants_cannot_be_mixed(tmp_path):
         server.terminate()
         server.wait(20)
         # The process that CAPIO ends cannot remove it. The next one of the workflow would
-        pathlib.Path(f"/dev/shm/{workflow}_pycapio_clients").unlink(missing_ok=True)
+        clients_file(workflow).unlink(missing_ok=True)
     assert "joined" in results[0].stdout, results[0].stderr
     assert "joined" not in results[1].stdout
     assert results[1].returncode != 0

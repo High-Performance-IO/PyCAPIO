@@ -20,7 +20,7 @@ def test_capio_context_patches_restores_and_streams():
 
     seen = {}
 
-    @CapioContext(capio_dir="/tmp", app_name=APP, workflow_name=WORKFLOW)
+    @CapioContext(capio_dir=CAPIO_DIR, app_name=APP, workflow_name=WORKFLOW)
     def do_io():
         seen["builtins.open"] = builtins.open
         seen["os.mkdir"] = os.mkdir

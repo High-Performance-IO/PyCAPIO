@@ -2,9 +2,11 @@ import atexit
 import os
 import shutil
 import socket
+import sys
 import tempfile
 from pathlib import Path
 
+import _posixshmem
 import psutil
 
 # Names used by the test suite. CAPIO reads them once for each process, so all the tests share them.
@@ -17,7 +19,7 @@ APP = "test"
 # of tests/test_fs.py and the ones that both variants share are run (see conftest.py).
 VARIANT = os.environ.get("PYCAPIO_TEST_VARIANT", "memory")
 if VARIANT == "memory":
-    CAPIO_DIR = "/tmp"
+    CAPIO_DIR = os.path.realpath("/tmp")  # a link on macOS
 else:
     CAPIO_DIR = os.path.realpath(tempfile.mkdtemp(prefix="pycapio_test_"))
     atexit.register(shutil.rmtree, CAPIO_DIR, ignore_errors=True)
@@ -29,6 +31,9 @@ def _is_test_workflow_segment(name: str) -> bool:
 
 
 def check_shm_cleaned():
+    if not Path("/dev/shm").is_dir():  # macOS cannot list its shared memory
+        return True
+
     for file_path in Path("/dev/shm").iterdir():
         if not file_path.is_file() or not _is_test_workflow_segment(file_path.name):
             continue
@@ -39,6 +44,35 @@ def check_shm_cleaned():
             continue
 
     return True
+
+
+def server_ready(workflow):
+    """Whether the server of a workflow has made the queue of the requests, which it makes last."""
+    return shm_exists(f"{workflow}_request_buffer")
+
+
+def shm_exists(name):
+    """Whether CAPIO has a shared memory object of this name."""
+    if sys.platform != "darwin":
+        return os.path.exists(f"/dev/shm/{name}")
+    kernel_name = f"/{name}"
+    if len(kernel_name) > 30:  # as PosixIpc::name of CAPIO
+        value = 14695981039346656037
+        for byte in name.encode():
+            value = ((value ^ byte) * 1099511628211) % 2**64
+        kernel_name = f"/capio_{value:016x}"
+    try:
+        os.close(_posixshmem.shm_open(kernel_name, os.O_RDONLY, mode=0))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def clients_file(workflow):
+    """The file that the PyCAPIO processes of a workflow lock."""
+    darwin_user_temp_dir = 65537  # a name that Python does not have
+    directory = os.confstr(darwin_user_temp_dir) if sys.platform == "darwin" else "/dev/shm"
+    return Path(directory, f"{workflow}_pycapio_clients")
 
 
 def _is_capio_proc(proc):

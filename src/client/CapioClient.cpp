@@ -37,6 +37,9 @@ ThreadContext *client = nullptr;
 /// Protects the client. Replaced in the child of a fork, where its owner may not exist
 auto client_mutex = std::make_unique<std::mutex>();
 
+/// The client that disconnect() ended, until release()
+ThreadContext *ended = nullptr;
+
 /// Whether the parent of the next forked child announces it to the server
 bool announces_child = false;
 
@@ -64,8 +67,9 @@ std::optional<std::string> capio_path(const std::filesystem::path &path, const i
         if (dirfd != AT_FDCWD) {
             char link[PATH_MAX + 1]{};
             const auto known = fd_table->findPath(dirfd);
-            if (!known &&
-                readlink(("/proc/self/fd/" + std::to_string(dirfd)).c_str(), link, PATH_MAX) < 0) {
+            if (!known && syscall_no_intercept(SYS_readlinkat, AT_FDCWD,
+                                               ("/proc/self/fd/" + std::to_string(dirfd)).c_str(),
+                                               link, PATH_MAX) < 0) {
                 return {};
             }
             absolute = std::filesystem::path(known ? *known : link) / path;
@@ -134,10 +138,17 @@ long disconnect() {
         tid = ThreadContext::currentTid();
         CapioProcess::exitGroup();
     }
-    client = nullptr; // never deleted: that would unlink the queue all the clients share
+    ended  = client;
+    client = nullptr;
     use_client();
     connected = false;
     return tid;
+}
+
+void release() {
+    const std::lock_guard lock(*client_mutex);
+    delete ended;
+    ended = nullptr;
 }
 
 long client_syscall(const long number, const long arg0, const long arg1, const long arg2,
@@ -210,6 +221,7 @@ void fork_child() {
 constexpr CapioClient CLIENT{MEMORY_MODE(true) FS_MODE(false),
                              connect,
                              disconnect,
+                             release,
                              client_syscall,
                              PathResolver::capioDir,
                              capio_path,

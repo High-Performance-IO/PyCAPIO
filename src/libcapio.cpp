@@ -26,7 +26,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <libsyscall_intercept_hook_point.h>
+
+#include "common/platform.hpp"
+
 #include "CapioClient.hpp"
+#include "Platform.hpp"
 #include "PyCapioException.hpp"
 
 namespace {
@@ -78,13 +83,6 @@ const CapioClient *load_client(const std::string &variant) {
     return reinterpret_cast<CapioClientGetter>(getter)();
 }
 
-bool shm_ready(const std::string &name) {
-    struct stat info{};
-    return stat(("/dev/shm/" + name).c_str(), &info) == 0 && info.st_size > 0;
-}
-
-bool shm_exists(const std::string &name) { return access(("/dev/shm/" + name).c_str(), F_OK) == 0; }
-
 /// Poll @p condition for up to @p timeout. @return whether it became true
 template <typename Condition>
 bool wait_until(const std::chrono::milliseconds timeout, Condition condition) {
@@ -105,28 +103,6 @@ bool server_exited() {
     }
     const pid_t res = waitpid(capio_server_id, nullptr, WNOHANG);
     return res == capio_server_id || (res < 0 && errno == ECHILD);
-}
-
-/// When the process @p pid started, which tells it from a later one with the same id. Empty if it
-/// is not running
-std::string start_time(const pid_t pid) {
-    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
-    std::string stat;
-    std::getline(file, stat);
-    const auto name_end = stat.rfind(')'); // the name may have spaces
-    if (name_end == std::string::npos) {
-        return "";
-    }
-    std::stringstream fields(stat.substr(name_end + 1));
-    std::string field;
-    fields >> field;
-    if (field == "Z" || field == "X") {
-        return "";
-    }
-    for (int i = 0; i < 19; ++i) {
-        fields >> field;
-    }
-    return field;
 }
 
 /**
@@ -171,7 +147,7 @@ class Clients {
   public:
     void join(const std::string &workflow) {
         unlock();
-        _file = "/dev/shm/" + workflow + "_pycapio_clients";
+        _file = Platform::shared_file(workflow + "_pycapio_clients");
         // It waits for a process that is stopping the server. If it fails, this process stops only
         // the server that it started
         while (lock(O_CREAT, LOCK_SH) == Outcome::removed) {
@@ -192,15 +168,15 @@ class Clients {
     void leave(const pid_t server) {
         if (_fd == -1) {
             if (server > 0) {
-                stop(server, start_time(server));
+                stop(server, Platform::start_time(server));
             }
             return;
         }
         if (server > 0) {
-            const std::string record = std::to_string(server) + " " + start_time(server);
+            const std::string record = std::to_string(server) + " " + Platform::start_time(server);
             if (ftruncate(_fd, 0) != 0 ||
                 pwrite(_fd, record.data(), record.size(), 0) != static_cast<long>(record.size())) {
-                stop(server, start_time(server));
+                stop(server, Platform::start_time(server));
             }
         }
         unlock();
@@ -218,11 +194,12 @@ class Clients {
 
     /// Stop the process @p pid that started at @p started. @return whether it ended
     static bool stop(const pid_t pid, const std::string &started) {
-        if (started.empty() || start_time(pid) != started) {
+        if (started.empty() || Platform::start_time(pid) != started) {
             return true;
         }
         kill(pid, SIGTERM);
-        return wait_until(std::chrono::seconds(20), [&] { return start_time(pid) != started; });
+        return wait_until(std::chrono::seconds(20),
+                          [&] { return Platform::start_time(pid) != started; });
     }
 } clients;
 
@@ -266,19 +243,20 @@ pid_t spawn_server(const std::string &exec_path, const std::string &capio_cl_con
 void start_or_attach_server(const std::string &workflow, const std::string &app,
                             const std::string &exec_path, const std::string &capio_cl_config,
                             const int timeout_seconds) {
+    const std::string requests = workflow + "_" + SHM_COMM_CHAN_NAME;
     const StartupSemaphore boot_lock(workflow);
-    if (boot_lock && !shm_exists(workflow)) {
+    if (boot_lock && !Platform::server_exists(workflow)) {
+        Platform::remove_stale_queue(requests);
         capio_server_id = spawn_server(exec_path, capio_cl_config);
         std::cout << log_preamble(app) << "Started CAPIO server with PID: " << capio_server_id
                   << std::endl;
     }
     // The server makes the queue of the requests last: a client that starts before it would wait
     // forever for an answer
-    const std::string requests = workflow + "_" + SHM_COMM_CHAN_NAME;
-    bool exited                = false;
-    const bool ready           = wait_until(std::chrono::seconds(timeout_seconds), [&] {
+    bool exited      = false;
+    const bool ready = wait_until(std::chrono::seconds(timeout_seconds), [&] {
         exited = server_exited();
-        return exited || (shm_exists(workflow) && shm_ready(requests));
+        return exited || (Platform::server_exists(workflow) && Platform::shm_ready(requests));
     });
     if (exited) {
         capio_server_id = -1;
@@ -311,7 +289,7 @@ const std::string &CapioOsError::path() const noexcept { return _path; }
 const char *CapioOsError::what() const noexcept { return _message.c_str(); }
 
 StartupSemaphore::StartupSemaphore(const std::string &workflow_name)
-    : lock_to_check(workflow_name + ".lock") {
+    : lock_to_check(PosixIpc::name(workflow_name + ".lock")) {
     fp = shm_open(lock_to_check.c_str(), O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
 }
 
@@ -393,8 +371,9 @@ void libcapio_teardown(const bool teardown_server) {
             const auto responses =
                 identity->workflow + "_" + SHM_COMM_CHAN_NAME_RESP + std::to_string(tid);
             wait_until(std::chrono::seconds(5),
-                       [&] { return !shm_exists(responses) || server_exited(); });
+                       [&] { return !Platform::shm_exists(responses) || server_exited(); });
         }
+        client.load()->release(); // it unlinks its queues: not before the wait
         initialized = false;
     }
     if (teardown_server && capio_server_id > 0) {
@@ -451,8 +430,7 @@ long libcapio_syscall(const long number, const long arg0, const long arg1, const
     if (initialized) {
         return client.load()->syscall(number, arg0, arg1, arg2, arg3, arg4, arg5);
     }
-    const long result = syscall(number, arg0, arg1, arg2, arg3, arg4, arg5);
-    return result == -1 ? -errno : result;
+    return syscall_no_intercept(number, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 bool libcapio_is_capio_path(const std::filesystem::path &path, const int dirfd) {

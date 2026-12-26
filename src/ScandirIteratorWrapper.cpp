@@ -16,8 +16,8 @@
 // CapioDirEntry Implementation
 // -----------------------------------------------------------------------------
 
-CapioDirEntry::CapioDirEntry(const std::filesystem::path &base, std::string name, const ino64_t ino,
-                             const unsigned char type)
+CapioDirEntry::CapioDirEntry(const std::filesystem::path &base, std::string name,
+                             const uint64_t ino, const unsigned char type)
     : base_path(base), name_(std::move(name)), ino_(ino), type_(type) {}
 
 std::string CapioDirEntry::name() const { return name_; }

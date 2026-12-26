@@ -38,9 +38,11 @@ class CapioOsError final : public std::exception {
 
 /**
  * @brief A call that the variant in use does not support on CAPIO files, raised in Python as
- * @c NotImplementedError.
+ * @c NotImplementedError. It is visible because the libraries of the client throw it, and the
+ * module catches it.
  */
-class CapioUnsupportedError final : public std::runtime_error {
+class __attribute__((visibility("default"))) CapioUnsupportedError final
+    : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
 };

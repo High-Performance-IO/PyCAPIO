@@ -80,6 +80,39 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
+  test-macos:
+    name: Test on macOS (Python ${{ matrix.python-version }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.14"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Build and install PyCAPIO from source
+        run: pip install . --verbose
+
+      - name: Install test dependencies
+        run: pip install -r tests/requirements.txt
+
+      - name: Run test suite
+        working-directory: tests
+        run: pytest -v
+
+      - name: Run the tests of the file system variant
+        working-directory: tests
+        env:
+          PYCAPIO_TEST_VARIANT: fs
+        run: pytest -v
+
   comments:
     name: "Check the Doxygen comments"
     permissions:

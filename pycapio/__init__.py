@@ -39,6 +39,7 @@ import glob
 import io
 import os
 import pathlib
+import posix
 import posixpath
 import sys
 import warnings
@@ -416,6 +417,24 @@ def setxattr_proxy(path, attribute, value, flags=0, *, follow_symlinks=True):
                                          follow_symlinks=follow_symlinks)
 
 
+def chflags_proxy(path, flags, follow_symlinks=True):
+    """CAPIO-aware replacement for :func:`os.chflags`, which files in memory do not support."""
+    if _in_memory(path):
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), path)
+    return _BUILTIN_STACK["os.chflags"](path, flags, follow_symlinks)
+
+
+def fcopyfile_proxy(in_fd, out_fd, flags):
+    """CAPIO-aware replacement for the copy that :mod:`shutil` uses on macOS.
+
+    The kernel cannot copy files in memory: :mod:`shutil` then reads and writes them.
+    """
+    if pycapio_variant() == "memory" and (pycapio_is_capio_fd(in_fd)
+                                          or pycapio_is_capio_fd(out_fd)):
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+    return _BUILTIN_STACK["posix._fcopyfile"](in_fd, out_fd, flags)
+
+
 def rmdir_proxy(path, *, dir_fd=None):
     """CAPIO-aware replacement for :func:`os.rmdir`."""
     if _is_capio(path, dir_fd):
@@ -522,6 +541,7 @@ def _make_patches() -> dict[str, tuple[Any, Any]]:
         "os._exit": (os, _exit_proxy),
         "os.access": (os, access_proxy),
         "os.chdir": (os, _path_or_descriptor_chdir),
+        "os.chflags": (os, chflags_proxy),
         "os.chmod": (os, chmod_proxy),
         "os.chown": (os, chown_proxy),
         "os.copy_file_range": (os, copy_file_range_proxy),
@@ -546,6 +566,7 @@ def _make_patches() -> dict[str, tuple[Any, Any]]:
         "os.umask": (os, pycapio_umask),
         "os.unlink": (os, unlink_proxy),
         "os.utime": (os, utime_proxy),
+        "posix._fcopyfile": (posix, fcopyfile_proxy),
     }
     for name, native in {
         "os.close": pycapio_close,

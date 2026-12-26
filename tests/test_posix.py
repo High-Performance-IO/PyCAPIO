@@ -3,6 +3,7 @@ import errno
 import fcntl
 import os
 import stat
+import tempfile
 import threading
 
 import pytest
@@ -135,14 +136,21 @@ def test_descriptors(file):
     assert not pycapio_is_capio_fd(copy)
 
 
-def test_copy(capio, file, tmp_path_factory):
+def temporary_file():
+    """A descriptor of a file out of CAPIO, whose directory is /tmp."""
+    fd, path = tempfile.mkstemp(dir="/var/tmp")
+    os.unlink(path)
+    return fd
+
+
+def test_copy(capio, file):
     _, fd = file
     copy = pycapio_open(f"{capio}/copy.dat", CREATE)
     assert pycapio_copy_file_range(fd, copy, 4, offset_src=2) == 4
     pycapio_lseek(copy, 0)
     assert pycapio_read(copy, 10) == b"2345"
 
-    outside = os.memfd_create("outside")  # out of CAPIO, whose directory is /tmp
+    outside = temporary_file()
     try:
         assert pycapio_copy_file_range(fd, outside, 10) == 10
         assert os.pread(outside, 10, 0) == b"0123456789"
@@ -221,7 +229,7 @@ def test_umask(capio):
 
 def test_kernel_files(capio):
     """The calls on what is not of CAPIO are the kernel's."""
-    fd = os.memfd_create("kernel")
+    fd = temporary_file()
     try:
         assert pycapio_write(fd, b"kernel") == 6
         assert pycapio_pread(fd, 3, 1) == b"ern"

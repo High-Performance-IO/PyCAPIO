@@ -77,6 +77,11 @@ py::object make_stat(const struct stat &info) {
     extra["st_blksize"]  = info.st_blksize;
     extra["st_blocks"]   = info.st_blocks;
     extra["st_rdev"]     = info.st_rdev;
+#ifdef __APPLE__
+    extra["st_flags"]     = info.st_flags;
+    extra["st_gen"]       = info.st_gen;
+    extra["st_birthtime"] = seconds(info.st_birthtimespec);
+#endif
     return py::module_::import("os").attr("stat_result")(
         py::make_tuple(info.st_mode, info.st_ino, info.st_dev, info.st_nlink, info.st_uid,
                        info.st_gid, info.st_size, info.st_atim.tv_sec, info.st_mtim.tv_sec,
@@ -328,14 +333,18 @@ void register_metadata(py::module_ &m) {
             struct statfs info{};
             call(SYS_fstatfs, fd, &info);
             py::dict result;
-            result["f_type"]    = static_cast<long>(info.f_type);
-            result["f_bsize"]   = static_cast<long>(info.f_bsize);
-            result["f_blocks"]  = info.f_blocks;
-            result["f_bfree"]   = info.f_bfree;
-            result["f_bavail"]  = info.f_bavail;
-            result["f_files"]   = info.f_files;
-            result["f_ffree"]   = info.f_ffree;
+            result["f_type"]   = static_cast<long>(info.f_type);
+            result["f_bsize"]  = static_cast<long>(info.f_bsize);
+            result["f_blocks"] = info.f_blocks;
+            result["f_bfree"]  = info.f_bfree;
+            result["f_bavail"] = info.f_bavail;
+            result["f_files"]  = info.f_files;
+            result["f_ffree"]  = info.f_ffree;
+#ifdef __APPLE__
+            result["f_namelen"] = static_cast<long>(NAME_MAX);
+#else
             result["f_namelen"] = static_cast<long>(info.f_namelen);
+#endif
             return result;
         },
         "Metadata of the file system of a descriptor, as a dictionary", py::arg("fd"));

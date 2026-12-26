@@ -26,6 +26,10 @@ struct CapioClient {
     /// @return the thread id the server knew this process by, or -1 if it was not a client
     long (*disconnect)();
 
+    /// @brief Free the client that disconnect() ended, and its queues: the server uses them until
+    /// it has removed that of its replies
+    void (*release)();
+
     /// @brief Run a system call: see libcapio_syscall()
     long (*syscall)(long number, long arg0, long arg1, long arg2, long arg3, long arg4, long arg5);
 

@@ -3,7 +3,7 @@ import os
 from pycapio.internals import *
 from utils import *
 
-DIRECTORY_NAME = "/tmp/test_directory"
+DIRECTORY_NAME = f"{CAPIO_DIR}/test_directory"
 
 FILES_TO_CHECK = [
     "test_file_1.txt",
@@ -15,7 +15,7 @@ FILES_TO_CHECK = [
 
 def test_create_directory():
     assert not is_capio_running()
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
     pycapio_mkdir(DIRECTORY_NAME)
     assert not os.path.exists(DIRECTORY_NAME)
@@ -25,7 +25,7 @@ def test_create_directory():
 
 def test_create_files_in_directory():
     assert not is_capio_running()
-    pycapio_init(CAPIO_DIR="/tmp", CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
+    pycapio_init(CAPIO_DIR=CAPIO_DIR, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     assert is_capio_running()
     pycapio_mkdir(DIRECTORY_NAME)
     for file in FILES_TO_CHECK:
