@@ -78,6 +78,16 @@ std::string Platform::start_time(const pid_t pid) {
     return std::to_string(info.pbi_start_tvsec) + "." + std::to_string(info.pbi_start_tvusec);
 }
 
+std::map<std::string, std::variant<long, double>>
+Platform::own_stat_fields(const struct stat &info) {
+    const auto &birth = info.st_birthtimespec;
+    return {{"st_flags", static_cast<long>(info.st_flags)},
+            {"st_gen", static_cast<long>(info.st_gen)},
+            {"st_birthtime", static_cast<double>(birth.tv_sec) + 1e-9 * birth.tv_nsec}};
+}
+
+long Platform::name_max(const struct statfs &) { return NAME_MAX; }
+
 #else
 
 bool Platform::shm_exists(const std::string &name) {
@@ -114,5 +124,11 @@ std::string Platform::start_time(const pid_t pid) {
     }
     return field;
 }
+
+std::map<std::string, std::variant<long, double>> Platform::own_stat_fields(const struct stat &) {
+    return {};
+}
+
+long Platform::name_max(const struct statfs &info) { return info.f_namelen; }
 
 #endif

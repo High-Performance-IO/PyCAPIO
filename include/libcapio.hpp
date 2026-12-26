@@ -36,16 +36,17 @@ class CapioOsError final : public std::exception {
     [[nodiscard]] const char *what() const noexcept override;
 };
 
+#pragma GCC visibility push(default)
 /**
  * @brief A call that the variant in use does not support on CAPIO files, raised in Python as
  * @c NotImplementedError. It is visible because the libraries of the client throw it, and the
  * module catches it.
  */
-class __attribute__((visibility("default"))) CapioUnsupportedError final
-    : public std::runtime_error {
+class CapioUnsupportedError final : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
 };
+#pragma GCC visibility pop
 
 /**
  * @brief RAII guard that serialises CAPIO server startup across processes.

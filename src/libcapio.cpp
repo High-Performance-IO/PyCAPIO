@@ -378,7 +378,10 @@ void libcapio_teardown(const bool teardown_server) {
     }
     if (teardown_server && capio_server_id > 0) {
         clients.leave(capio_server_id);
-        server_exited(); // reaps it
+        if (Platform::start_time(capio_server_id).empty()) {
+            // Its first thread has ended. It can be reaped once the others have too
+            wait_until(std::chrono::seconds(5), server_exited);
+        }
         capio_server_id = -1;
     } else {
         clients.leave(-1);
