@@ -11,7 +11,7 @@ include(GNUInstallDirs)
 
 option(CAPIO_LOG "Enable log capabilities within the CAPIO communication queues and libcapio adapter" OFF)
 
-set(CAPIO_RELEASE_TAG "1e7d854a5d72349e5ecc2a4bc4d4e4c4b2b5d448" CACHE STRING "Default CAPIO tag used to compile PyCAPIO.")
+set(CAPIO_RELEASE_TAG "658dc369679e47ab52a79f88ba4a14b6837ff39c" CACHE STRING "Default CAPIO tag used to compile PyCAPIO.")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -65,8 +65,8 @@ install(
 # hooks the system calls of the process: PyCAPIO calls the handlers itself, and include/compat
 # stands in for syscall_intercept.
 file(GLOB CAPIO_CLIENT_SOURCES CONFIGURE_DEPENDS "${capio_SOURCE_DIR}/capio/posix/src/*.cpp")
-if (NOT CAPIO_CLIENT_SOURCES)
-    message(FATAL_ERROR "CAPIO ${CAPIO_RELEASE_TAG} is too old: PyCAPIO needs the handler classes of its posix component")
+if (NOT CAPIO_CLIENT_SOURCES OR NOT EXISTS "${capio_SOURCE_DIR}/capio/posix/utils/kernel.hpp")
+    message(FATAL_ERROR "CAPIO ${CAPIO_RELEASE_TAG} is too old: PyCAPIO needs the handler classes of its posix component, and their Kernel")
 endif ()
 
 file(GLOB PYCAPIO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp" "${CMAKE_SOURCE_DIR}/src/client/*.cpp")
@@ -82,14 +82,15 @@ if (CAPIO_LOG AND CMAKE_BUILD_TYPE STREQUAL "Debug")
 endif ()
 
 # CAPIO's posix component is written for Linux: on macOS, include/interface/macos.hpp gives it the
-# names it uses, include/interface/macos the headers, and src/interface/macos.cpp runs the system
-# calls of its handlers. PyCAPIO's own code calls libc (High-Performance-IO/PyCAPIO#16)
+# names it uses, include/interface/macos the headers, and src/interface/macos.cpp is its Kernel, in
+# place of the one of CAPIO, which makes the system calls of Linux
 set(PYCAPIO_COMPAT_SOURCES)
 set(PYCAPIO_COMPAT_INCLUDES "${CMAKE_SOURCE_DIR}/include/compat")
 set(PYCAPIO_COMPAT_OPTIONS)
 set(PYCAPIO_COMPAT_LIBRARIES rt)
 if (APPLE)
     set(PYCAPIO_COMPAT_SOURCES "${CMAKE_SOURCE_DIR}/src/interface/macos.cpp")
+    list(REMOVE_ITEM CAPIO_CLIENT_SOURCES "${capio_SOURCE_DIR}/capio/posix/src/kernel.cpp")
     list(PREPEND PYCAPIO_COMPAT_INCLUDES "${CMAKE_SOURCE_DIR}/include/interface/macos")
     set(PYCAPIO_COMPAT_OPTIONS "SHELL:-include interface/macos.hpp")
     set(PYCAPIO_COMPAT_LIBRARIES)

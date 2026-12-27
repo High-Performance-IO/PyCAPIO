@@ -53,13 +53,15 @@ the rules of the code of CAPIO that PyCAPIO compiles.
 
 ## macOS
 
-- CAPIO's posix component is written for Linux. On macOS every file is compiled with
-  `include/interface/macos.hpp` included first, `include/interface/macos/` stands in for the Linux
-  headers, and `src/interface/macos.cpp` implements `syscall_no_intercept` (`linux_syscall()`) for
-  the calls that CAPIO's handlers make, and only those.
-- This layer is a workaround, to be removed when the handlers call the kernel through a platform
-  layer (High-Performance-IO/capio#472). An agent adds no case to `linux_syscall()` for PyCAPIO's own
-  use: PyCAPIO calls libc, or `Platform`.
+- CAPIO's posix component is written for Linux, and makes its calls to the kernel through its class
+  `Kernel`. On macOS, PyCAPIO compiles `src/interface/macos.cpp`, which implements `Kernel` with
+  libc, in place of CAPIO's `src/kernel.cpp`. Every file is compiled with
+  `include/interface/macos.hpp` included first, which gives the names of Linux that macOS lacks, and
+  `include/interface/macos/` stands in for the Linux headers that CAPIO includes.
+- A call that CAPIO adds to `Kernel` gets its member in `src/interface/macos.cpp`. No Linux system
+  call is translated: `macos.hpp` has only the `SYS_*` numbers that CAPIO compares with, and the
+  `syscall_no_intercept` of `include/compat` answers only `SYS_gettid`, which the code that CAPIO
+  shares with its server calls.
 - A difference between Linux and macOS in PyCAPIO's own code goes in `Platform`: other code has no
   `#ifdef __APPLE__`.
 

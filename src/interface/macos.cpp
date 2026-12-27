@@ -1,3 +1,11 @@
+/*
+ * The Kernel of CAPIO's posix component on macOS, which CAPIO's src/kernel.cpp makes with the
+ * system calls of Linux. PyCAPIO compiles this file in place of that one: see CMakeLists.txt.
+ *
+ * The calls of libc are qualified with ::, since the members have the same names. On macOS,
+ * common/platform.hpp renames some of them (mmap, munmap, ftruncate) to its own functions, and the
+ * members with them.
+ */
 #include "interface/macos.hpp"
 
 #include <algorithm>
@@ -8,15 +16,16 @@
 #include <string>
 
 #include <sys/mman.h>
+#include <sys/mount.h>
+
+#include "utils/kernel.hpp"
 
 #include "Platform.hpp"
 
 namespace {
 
-/// The result of a call of macOS, as a Linux system call returns it
+/// The result of a call of libc, as the members of Kernel return it
 long result(const long value) { return value == -1 ? -errno : value; }
-
-template <typename T> T *pointer(const long value) { return reinterpret_cast<T *>(value); }
 
 /// The directory that stands for /dev/shm: private to the user, and emptied at the restart
 const std::string &shm_directory() {
@@ -28,7 +37,7 @@ const std::string &shm_directory() {
     return directory;
 }
 
-/// CAPIO keeps there the descriptors of a program that execs another one
+/// CAPIO keeps in /dev/shm the descriptors of a program that execs another one
 std::string real_path(const char *path) {
     constexpr char SHM[] = "/dev/shm/";
     return std::strncmp(path, SHM, sizeof(SHM) - 1) == 0
@@ -36,18 +45,96 @@ std::string real_path(const char *path) {
                : path;
 }
 
-int file_status(const int dirfd, const char *path, struct stat *info, const int flags) {
-    if (path == nullptr || (path[0] == '\0' && (flags & AT_EMPTY_PATH) != 0)) {
-        return dirfd == AT_FDCWD ? stat(".", info) : fstat(dirfd, info);
-    }
-    return fstatat(dirfd, path, info, flags & AT_SYMLINK_NOFOLLOW);
+} // namespace
+
+long Kernel::openAt(const int dirfd, const char *path, const int flags, const mode_t mode) {
+    return result(::openat(dirfd, real_path(path).c_str(), flags, mode));
 }
 
-/// CAPIO reads the link of /proc to know the path of a descriptor
-long read_link(const int dirfd, const char *path, char *buffer, const size_t size) {
+long Kernel::close(const int fd) { return result(::close(fd)); }
+
+long Kernel::closeRange(const unsigned first, const unsigned last, const unsigned flags) {
+    return result(Platform::close_range(first, last, flags));
+}
+
+long Kernel::dup(const int fd) { return result(::dup(fd)); }
+
+long Kernel::dup2(const int fd, const int fd2) { return result(::dup2(fd, fd2)); }
+
+long Kernel::dup3(const int fd, const int fd2, const int flags) {
+    return result(Platform::dup3(fd, fd2, flags));
+}
+
+long Kernel::fcntl(const int fd, const int cmd, const long arg) {
+    return result(::fcntl(fd, cmd, arg));
+}
+
+long Kernel::lseek(const int fd, const off64_t offset, const int whence) {
+    return result(::lseek(fd, offset, whence));
+}
+
+long Kernel::read(const int fd, void *buffer, const size_t count) {
+    return result(::read(fd, buffer, count));
+}
+
+long Kernel::write(const int fd, const void *buffer, const size_t count) {
+    return result(::write(fd, buffer, count));
+}
+
+long Kernel::pread(const int fd, void *buffer, const size_t count, const off64_t offset) {
+    return result(::pread(fd, buffer, count, offset));
+}
+
+long Kernel::pwrite(const int fd, const void *buffer, const size_t count, const off64_t offset) {
+    return result(::pwrite(fd, buffer, count, offset));
+}
+
+long Kernel::ftruncate(const int fd, const off64_t length) {
+    return result(::ftruncate(fd, length));
+}
+
+long Kernel::fdatasync(const int fd) {
+    return result(::fsync(fd)); // more than what is asked, which macOS cannot do
+}
+
+long Kernel::fstat(const int fd, struct stat *info) { return result(::fstat(fd, info)); }
+
+long Kernel::fstatAt(const int dirfd, const char *path, struct stat *info, const int flags) {
+    if (path == nullptr || (path[0] == '\0' && (flags & AT_EMPTY_PATH) != 0)) {
+        return result(dirfd == AT_FDCWD ? ::stat(".", info) : ::fstat(dirfd, info));
+    }
+    return result(::fstatat(dirfd, path, info, flags & AT_SYMLINK_NOFOLLOW));
+}
+
+long Kernel::statx(const int dirfd, const char *path, const int flags, const unsigned mask,
+                   struct statx *info) {
+    return result(Platform::statx(dirfd, path, flags, mask, info));
+}
+
+long Kernel::statfs(const char *path, struct statfs *info) { return result(::statfs(path, info)); }
+
+long Kernel::faccessAt(const int dirfd, const char *path, const int mode) {
+    return result(::faccessat(dirfd, path, mode, 0));
+}
+
+long Kernel::mkdirAt(const int dirfd, const char *path, const mode_t mode) {
+    return result(::mkdirat(dirfd, path, mode));
+}
+
+long Kernel::unlinkAt(const int dirfd, const char *path, const int flags) {
+    return result(::unlinkat(dirfd, real_path(path).c_str(), flags));
+}
+
+long Kernel::renameAt2(const int olddirfd, const char *oldpath, const int newdirfd,
+                       const char *newpath, const unsigned flags) {
+    return result(Platform::renameat2(olddirfd, oldpath, newdirfd, newpath, flags));
+}
+
+long Kernel::readlinkAt(const int dirfd, const char *path, char *buffer, const size_t size) {
+    // CAPIO reads the link of /proc to know the path of a descriptor
     int fd = -1;
     if (std::sscanf(path, "/proc/self/fd/%d", &fd) != 1) {
-        return result(readlinkat(dirfd, path, buffer, size));
+        return result(::readlinkat(dirfd, path, buffer, size));
     }
     const auto name = Platform::descriptor_path(fd);
     if (!name) {
@@ -58,96 +145,35 @@ long read_link(const int dirfd, const char *path, char *buffer, const size_t siz
     return static_cast<long>(length);
 }
 
-} // namespace
+long Kernel::chdir(const char *path) { return result(::chdir(path)); }
 
-// Stands in for syscall_no_intercept, which CAPIO's handlers call with Linux numbers. Its cases are
-// the calls that the handlers make, and no more: PyCAPIO calls libc itself, and Platform for the
-// calls that only Linux has (High-Performance-IO/PyCAPIO#16). It goes away once the handlers call
-// the kernel through a platform layer (High-Performance-IO/capio#472).
-long pycapio::compat::linux_syscall(const long number, const long (&args)[6]) {
-    const auto [a, b, c, d, e, f] = args;
-    const int fd                  = static_cast<int>(a);
-    switch (number) {
-    // Descriptors
-    case SYS_openat: {
-        const auto path = real_path(pointer<const char>(b));
-        return result(openat(fd, path.c_str(), static_cast<int>(c), static_cast<mode_t>(d)));
-    }
-    case SYS_close:
-        return result(close(fd));
-    case SYS_close_range:
-        return result(Platform::close_range(static_cast<unsigned>(a), static_cast<unsigned>(b),
-                                            static_cast<unsigned>(c)));
-    case SYS_dup:
-        return result(dup(fd));
-    case SYS_dup3:
-        return result(Platform::dup3(fd, static_cast<int>(b), static_cast<int>(c)));
-    case SYS_fcntl:
-        return result(fcntl(fd, static_cast<int>(b), c));
-    case SYS_lseek:
-        return result(lseek(fd, b, static_cast<int>(c)));
+long Kernel::fchdir(const int fd) { return result(::fchdir(fd)); }
 
-    // Data
-    case SYS_read:
-        return result(read(fd, pointer<void>(b), c));
-    case SYS_pread64:
-        return result(pread(fd, pointer<void>(b), c, d));
-    case SYS_write:
-        return result(write(fd, pointer<const void>(b), c));
-    case SYS_pwrite64:
-        return result(pwrite(fd, pointer<const void>(b), c, d));
-    case SYS_ftruncate:
-        return result(ftruncate(fd, b));
-    case SYS_fdatasync:
-        return result(fsync(fd));
-
-    // Metadata
-    case SYS_newfstatat:
-        return result(
-            file_status(fd, pointer<const char>(b), pointer<struct stat>(c), static_cast<int>(d)));
-    case SYS_fstat:
-        return result(fstat(fd, pointer<struct stat>(b)));
-    case SYS_statx:
-        return result(Platform::statx(fd, pointer<const char>(b), static_cast<int>(c),
-                                      static_cast<unsigned>(d), pointer<struct statx>(e)));
-    case SYS_statfs:
-        return result(statfs(pointer<const char>(a), pointer<struct statfs>(b)));
-    case SYS_faccessat:
-        return result(faccessat(fd, pointer<const char>(b), static_cast<int>(c), 0));
-
-    // Directories
-    case SYS_mkdirat:
-        return result(mkdirat(fd, pointer<const char>(b), static_cast<mode_t>(c)));
-    case SYS_unlinkat:
-        return result(unlinkat(fd, real_path(pointer<const char>(b)).c_str(), static_cast<int>(c)));
-    case SYS_renameat2:
-        return result(Platform::renameat2(fd, pointer<const char>(b), static_cast<int>(c),
-                                          pointer<const char>(d), static_cast<unsigned>(e)));
-    case SYS_readlinkat:
-        return read_link(fd, pointer<const char>(b), pointer<char>(c), d);
-    case SYS_chdir:
-        return result(chdir(pointer<const char>(a)));
-    case SYS_fchdir:
-        return result(fchdir(fd));
-    case SYS_getcwd:
-        return getcwd(pointer<char>(a), b) == nullptr
-                   ? -errno
-                   : static_cast<long>(std::strlen(pointer<char>(a))) + 1;
-
-    // Process and memory
-    case SYS_getpid:
-    case SYS_gettid:
-        return getpid();
-    case SYS_exit_group:
-        _exit(fd);
-    case SYS_umask:
-        return umask(static_cast<mode_t>(a));
-    case SYS_mmap:
-        return result(reinterpret_cast<long>(mmap(pointer<void>(a), b, static_cast<int>(c),
-                                                  static_cast<int>(d), static_cast<int>(e), f)));
-    case SYS_munmap:
-        return result(munmap(pointer<void>(a), b));
-    default:
-        return -ENOSYS;
-    }
+long Kernel::getcwd(char *buffer, const size_t size) {
+    // As the system call: the length of the path with its terminator
+    return ::getcwd(buffer, size) == nullptr ? -errno : static_cast<long>(std::strlen(buffer)) + 1;
 }
+
+long Kernel::mmap(void *address, const size_t length, const int protection, const int flags,
+                  const int fd, const off64_t offset) {
+    return result(reinterpret_cast<long>(::mmap(address, length, protection, flags, fd, offset)));
+}
+
+long Kernel::munmap(void *address, const size_t length) {
+    return result(::munmap(address, length));
+}
+
+long Kernel::getpid() { return ::getpid(); }
+
+long Kernel::getppid() { return ::getppid(); }
+
+// The id of the process. PyCAPIO has one CAPIO client for each process, and on Linux the id of its
+// main thread is that of the process, on which CAPIO relies when a process forks: macOS gives them
+// different ids
+long Kernel::gettid() { return ::getpid(); }
+
+long Kernel::fork() { return result(::fork()); }
+
+long Kernel::umask(const mode_t mask) { return ::umask(mask); }
+
+long Kernel::exitGroup(const int status) { ::_exit(status); }

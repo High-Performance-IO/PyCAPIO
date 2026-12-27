@@ -17,6 +17,10 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include "utils/kernel.hpp"
+#endif
+
 namespace pycapio::compat {
 
 template <typename T> inline long syscall_arg(T value) {
@@ -33,12 +37,14 @@ template <typename T> inline long syscall_arg(T value) {
  * @brief Issue a raw system call.
  *
  * Like syscall_intercept's syscall_no_intercept(), and unlike glibc's syscall(), failures are
- * reported by returning the negated error code (-errno) instead of -1. On macOS the call is run by
- * linux_syscall().
+ * reported by returning the negated error code (-errno) instead of -1. The handlers make their
+ * calls through Kernel: on macOS, the only call that reaches here is SYS_gettid, from the code of
+ * CAPIO that the server shares, and the others fail with ENOSYS.
  */
 template <typename... Args> inline long syscall_no_intercept(long syscall_number, Args... args) {
 #ifdef __APPLE__
-    return linux_syscall(syscall_number, {syscall_arg(args)...});
+    static_cast<void>((syscall_arg(args), ...));
+    return syscall_number == SYS_gettid ? Kernel::gettid() : -ENOSYS;
 #else
     const long result = ::syscall(syscall_number, syscall_arg(args)...);
     return result == -1 ? -errno : result;
