@@ -11,7 +11,7 @@ include(GNUInstallDirs)
 
 option(CAPIO_LOG "Enable log capabilities within the CAPIO communication queues and libcapio adapter" OFF)
 
-set(CAPIO_RELEASE_TAG "658dc369679e47ab52a79f88ba4a14b6837ff39c" CACHE STRING "Default CAPIO tag used to compile PyCAPIO.")
+set(CAPIO_RELEASE_TAG "d78e066dc6545d69089303f1613288984176d63d" CACHE STRING "Default CAPIO tag used to compile PyCAPIO.")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
