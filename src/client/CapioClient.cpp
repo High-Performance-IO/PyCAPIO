@@ -151,6 +151,10 @@ void release() {
     ended = nullptr;
 }
 
+// The libcapio_* functions pack their arguments into a Linux system call only for this function
+// to unpack them again from the syscall table, and the calls that CAPIO does not take go to
+// syscall_no_intercept, which macOS has to fake. Both are to be replaced by calling the handler
+// classes directly and libc for the fallback (High-Performance-IO/PyCAPIO#16).
 long client_syscall(const long number, const long arg0, const long arg1, const long arg2,
                     const long arg3, const long arg4, const long arg5) {
     static constexpr auto table = CapioSyscallAdapter::buildSyscallTable();

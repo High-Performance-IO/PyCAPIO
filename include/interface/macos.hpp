@@ -7,6 +7,14 @@
  * linux_syscall(), which does with the calls of macOS what Linux does. The headers in
  * interface/macos stand in for those that macOS lacks, and for <sys/syscall.h>, whose numbers have
  * another meaning there. Every file is compiled with this header included first.
+ *
+ * This layer is a workaround, to be removed. PyCAPIO already runs CAPIO's handlers: it needs the
+ * Linux calls only because it reaches the handlers through Linux system call numbers, because it
+ * falls back to syscall_no_intercept for the calls that CAPIO does not take, and because the
+ * handlers themselves call syscall_no_intercept for what they leave to the kernel. The first two
+ * are PyCAPIO's to change (High-Performance-IO/PyCAPIO#16); the last needs the handlers to call
+ * the kernel through a platform layer (High-Performance-IO/capio#472). After both, this header,
+ * linux_syscall() and the headers in interface/macos go away.
  */
 #ifndef PYCAPIO_INTERFACE_MACOS_HPP
 #define PYCAPIO_INTERFACE_MACOS_HPP

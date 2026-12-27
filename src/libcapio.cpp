@@ -428,6 +428,7 @@ void libcapio_fork_child() {
 // System calls
 // -----------------------------------------------------------------------------
 
+// To be replaced: see client_syscall() and High-Performance-IO/PyCAPIO#16
 long libcapio_syscall(const long number, const long arg0, const long arg1, const long arg2,
                       const long arg3, const long arg4, const long arg5) {
     if (initialized) {

@@ -207,6 +207,11 @@ long read_link(const int dirfd, const char *path, char *buffer, const size_t siz
 
 } // namespace
 
+// Stands in for syscall_no_intercept, which CAPIO's handlers call with Linux numbers. Every case
+// here is a call that would not be needed if the handlers called the kernel through a platform
+// layer (High-Performance-IO/capio#472) and PyCAPIO called libc for its own fallback
+// (High-Performance-IO/PyCAPIO#16): keep it to the calls that they make, and add none for
+// PyCAPIO's own use.
 long pycapio::compat::linux_syscall(const long number, const long (&args)[6]) {
     const auto [a, b, c, d, e, f] = args;
     const int fd                  = static_cast<int>(a);
