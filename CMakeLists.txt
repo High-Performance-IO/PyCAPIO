@@ -58,16 +58,20 @@ install(
         RUNTIME DESTINATION ${CAPIO_INSTALL_DIR}
 )
 ########################
-# CAPIO CLIENT
+# PYBIND11 TARGETS
 ########################
 
 # The classes of CAPIO's posix component, compiled as they are. Not its libcapio_posix.cpp, which
-# hooks the system calls of the process: PyCAPIO calls the handlers itself
-# (src/client/CapioClient.cpp), and include/compat stands in for syscall_intercept.
+# hooks the system calls of the process: PyCAPIO calls the handlers itself, and include/compat
+# stands in for syscall_intercept.
 file(GLOB CAPIO_CLIENT_SOURCES CONFIGURE_DEPENDS "${capio_SOURCE_DIR}/capio/posix/src/*.cpp")
 if (NOT CAPIO_CLIENT_SOURCES)
     message(FATAL_ERROR "CAPIO ${CAPIO_RELEASE_TAG} is too old: PyCAPIO needs the handler classes of its posix component")
 endif ()
+
+file(GLOB PYCAPIO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp" "${CMAKE_SOURCE_DIR}/src/client/*.cpp")
+set_source_files_properties(${PYCAPIO_SOURCES} PROPERTIES COMPILE_OPTIONS
+        "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic>")
 
 # Definitions that CAPIO makes for its own directory (e.g. CAPIO_SYSCALL_TABLE_SIZE)
 get_directory_property(CAPIO_DEFINITIONS DIRECTORY "${capio_SOURCE_DIR}" COMPILE_DEFINITIONS)
@@ -78,9 +82,8 @@ if (CAPIO_LOG AND CMAKE_BUILD_TYPE STREQUAL "Debug")
 endif ()
 
 # CAPIO's posix component is written for Linux: on macOS, include/interface/macos.hpp gives it the
-# names it uses, include/interface/macos the headers, and src/interface/macos.cpp runs its system
-# calls. Only the client needs the last one: the module calls CAPIO's handlers, and libc when they
-# do not take a call (High-Performance-IO/PyCAPIO#16)
+# names it uses, include/interface/macos the headers, and src/interface/macos.cpp runs the system
+# calls of its handlers. PyCAPIO's own code calls libc (High-Performance-IO/PyCAPIO#16)
 set(PYCAPIO_COMPAT_SOURCES)
 set(PYCAPIO_COMPAT_INCLUDES "${CMAKE_SOURCE_DIR}/include/compat")
 set(PYCAPIO_COMPAT_OPTIONS)
@@ -93,20 +96,20 @@ if (APPLE)
     list(APPEND CAPIO_DEFINITIONS CAPIO_SYSCALL_TABLE_SIZE=512) # more than the numbers of the header
 endif ()
 
-# One variant of the client, as CAPIO builds them: from the same sources, with files in the memory
-# of the server (MEM_STREAM 1) or on the file system (0). _pycapio loads the one that a process uses
-function(pycapio_add_client TARGET_NAME MEM_STREAM)
-    add_library(${TARGET_NAME} MODULE
+# One variant of the module, as CAPIO builds its client: from the same sources, with files in the
+# memory of the server (MEM_STREAM 1) or on the file system (0). pycapio imports the one that
+# CAPIO_VARIANT names: a process uses only one
+function(pycapio_add_module TARGET_NAME MEM_STREAM)
+    pybind11_add_module(${TARGET_NAME}
+            ${PYCAPIO_SOURCES}
             ${CAPIO_CLIENT_SOURCES}
-            ${CMAKE_SOURCE_DIR}/src/client/CapioClient.cpp
-            ${CMAKE_SOURCE_DIR}/src/Platform.cpp
             ${PYCAPIO_COMPAT_SOURCES}
     )
-    set_target_properties(${TARGET_NAME} PROPERTIES PREFIX "" SUFFIX ".so")
     target_compile_definitions(${TARGET_NAME} PRIVATE
             ${CAPIO_DEFINITIONS}
             __CAPIO_POSIX
             CAPIO_MEM_STREAM=${MEM_STREAM}
+            PYCAPIO_MODULE_NAME=${TARGET_NAME}
     )
     target_include_directories(${TARGET_NAME} PRIVATE
             ${CMAKE_SOURCE_DIR}/include
@@ -123,32 +126,12 @@ function(pycapio_add_client TARGET_NAME MEM_STREAM)
     calf_set_default_log_dir(${TARGET_NAME} "./capio_logs")
 endfunction()
 
-pycapio_add_client(_capio_memory 1)
-pycapio_add_client(_capio_fs 0)
-
-########################
-# PYBIND11 TARGET
-########################
-
-file(GLOB PYCAPIO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
-
-pybind11_add_module(_pycapio ${PYCAPIO_SOURCES})
-target_compile_definitions(_pycapio PRIVATE ${CAPIO_DEFINITIONS})
-target_include_directories(_pycapio PRIVATE ${CMAKE_SOURCE_DIR}/include ${PYCAPIO_COMPAT_INCLUDES})
-target_include_directories(_pycapio SYSTEM PRIVATE ${capio_SOURCE_DIR}/capio)
-target_link_libraries(_pycapio PRIVATE ${PYCAPIO_COMPAT_LIBRARIES} ${CMAKE_DL_LIBS})
-add_dependencies(_pycapio _capio_memory _capio_fs) # loaded, not linked
+pycapio_add_module(_pycapio_memory 1)
+pycapio_add_module(_pycapio_fs 0)
 
 message(STATUS "CAPIO_PREFIX = ${capio_SOURCE_DIR}")
 
-target_compile_options(
-        _pycapio
-        PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
-        ${PYCAPIO_COMPAT_OPTIONS}
-)
-
 install(
-        TARGETS _pycapio _capio_memory _capio_fs
+        TARGETS _pycapio_memory _pycapio_fs
         LIBRARY DESTINATION pycapio
 )

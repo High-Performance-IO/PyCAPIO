@@ -15,9 +15,10 @@ import psutil
 WORKFLOW = f"pycapio_test_{os.getpid()}"
 APP = "test"
 
-# The CAPIO variant of this run of the tests: a process can use only one. With "fs", only the tests
-# of tests/test_fs.py and the ones that both variants share are run (see conftest.py).
-VARIANT = os.environ.get("PYCAPIO_TEST_VARIANT", "memory")
+# The CAPIO variant of this run of the tests, which pycapio imports: a process can use only one. With
+# "fs", only the tests of tests/test_fs.py and the ones that both variants share are run (see
+# conftest.py).
+VARIANT = os.environ.get("CAPIO_VARIANT", "memory")
 if VARIANT == "memory":
     CAPIO_DIR = os.path.realpath("/tmp")  # a link on macOS
 else:

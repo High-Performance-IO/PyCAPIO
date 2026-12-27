@@ -1,7 +1,6 @@
 #ifndef PYCAPIO_LIBCAPIO_HPP
 #define PYCAPIO_LIBCAPIO_HPP
 
-#include <cerrno>
 #include <exception>
 #include <filesystem>
 #include <stdexcept>
@@ -12,8 +11,6 @@
 #include <sys/types.h>
 
 #include "common/constants.hpp"
-
-#include "CapioClient.hpp"
 
 /**
  * @brief A failed CAPIO call, raised in Python as the matching subclass of @c OSError.
@@ -39,17 +36,14 @@ class CapioOsError final : public std::exception {
     [[nodiscard]] const char *what() const noexcept override;
 };
 
-#pragma GCC visibility push(default)
 /**
  * @brief A call that the variant in use does not support on CAPIO files, raised in Python as
- * @c NotImplementedError. It is visible because the libraries of the client throw it, and the
- * module catches it.
+ * @c NotImplementedError.
  */
 class CapioUnsupportedError final : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
 };
-#pragma GCC visibility pop
 
 /**
  * @brief RAII guard that serialises CAPIO server startup across processes.
@@ -101,8 +95,9 @@ constexpr char PYCAPIO_FS_VARIANT[] = "fs";
  * @param capio_server_exec_path Path or name of the CAPIO server executable.
  * @param capio_cl_config Optional path to a CAPIO-CL configuration file.
  * @param await_server_timeout_seconds Seconds to wait for the server to be ready.
- * @param variant @c "memory" or @c "fs": where CAPIO files are. All the applications of a workflow
- * must use the same: the server refuses another one, and CAPIO then ends the process.
+ * @param variant @c "memory" or @c "fs", which must be the variant of the module that pycapio
+ * imported (see @c CAPIO_VARIANT), or empty for that one. All the applications of a workflow must
+ * use the same: the server refuses another one, and CAPIO then ends the process.
  * @return The PID of the server if this process started it, -1 otherwise.
  */
 int libcapio_init(const std::filesystem::path &CAPIO_DIR    = ".",
@@ -111,7 +106,7 @@ int libcapio_init(const std::filesystem::path &CAPIO_DIR    = ".",
                   const std::string &capio_server_exec_path = "capio_server",
                   const std::string &capio_cl_config        = "",
                   int await_server_timeout_seconds          = PYCAPIO_DEFAULT_SERVER_TIMEOUT,
-                  const std::string &variant                = PYCAPIO_MEMORY_VARIANT);
+                  const std::string &variant                = "");
 
 /**
  * @brief Tell the server that this process is done, and optionally stop the server.
@@ -123,7 +118,7 @@ void libcapio_teardown(bool teardown_server = false);
 /// @brief Whether CAPIO is initialised in this process.
 bool libcapio_is_initialized();
 
-/// @brief The variant this process uses, empty before the first initialisation.
+/// @brief The variant of this module: the one this process uses.
 std::string libcapio_variant();
 
 /// @brief Whether CAPIO is initialised, and keeps its files in the memory of the server.
@@ -131,32 +126,6 @@ bool libcapio_in_memory();
 
 /// @brief The resolved CAPIO directory.
 std::filesystem::path libcapio_get_capio_dir();
-
-/// @brief The CAPIO client of the process, @c nullptr while CAPIO is not initialised.
-const CapioClient *libcapio_client();
-
-/**
- * @brief Run a call through CAPIO, or through libc when CAPIO does not take it.
- *
- * What the hook of CAPIO's interception library does for an intercepted call: the handler of CAPIO
- * runs it or, when it returns @c CAPIO_TO_KERNEL, the kernel does. All the other functions of this
- * file are built on this one.
- *
- * @param capio Takes the client, and calls one of its handlers.
- * @param kernel Makes the same call with libc, or with Platform for a call that only Linux has:
- * it returns -1 and sets @c errno on error.
- * @return The result of the call, or the negated @c errno value on error.
- */
-template <typename Capio, typename Kernel>
-long libcapio_run(const Capio capio, const Kernel kernel) {
-    if (const CapioClient *client = libcapio_client()) {
-        if (const CapioClient::Result result = capio(*client)) {
-            return *result;
-        }
-    }
-    const long result = kernel();
-    return result == -1 ? -errno : result;
-}
 
 /**
  * @brief Whether CAPIO handles a path.

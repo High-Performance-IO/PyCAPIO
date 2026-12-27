@@ -18,7 +18,7 @@ from pycapio import CapioContext
 def step(name):
     return CapioContext(capio_dir=os.environ["STREAM_DIR"], app_name=name,
                         workflow_name=os.environ["STREAM_WORKFLOW"], teardown_server=False,
-                        variant=os.environ["STREAM_VARIANT"])
+                        variant=os.environ["CAPIO_VARIANT"])
 
 path = os.path.join(os.environ["STREAM_DIR"], os.environ["STREAM_FILE"])
 
@@ -86,7 +86,7 @@ def test_producer_consumer(tmp_path, fire, variant):
          "capio.backend.selected=none"], env=environment, stdout=subprocess.DEVNULL)
     environment |= {"STREAM_DIR": str(directory), "STREAM_WORKFLOW": workflow,
                     "STREAM_FILE": name,
-                    "STREAM_VARIANT": variant}
+                    "CAPIO_VARIANT": variant}
     processes = []
 
     def run(script):
@@ -214,7 +214,7 @@ def test_server_outlives_the_step_that_started_it(tmp_path, variant):
     """The last step stops it."""
     workflow = f"{WORKFLOW}_last_{variant}"
     environment = os.environ | {"STREAM_DIR": str(tmp_path), "STREAM_WORKFLOW": workflow,
-                                "STREAM_VARIANT": variant, "STREAM_FILE": "file"}
+                                "CAPIO_VARIANT": variant, "STREAM_FILE": "file"}
     script = HEADER.replace("teardown_server=False", "teardown_server=True") + """
 @step(sys.argv[1])
 def run():
@@ -260,7 +260,8 @@ def test_variants_cannot_be_mixed(tmp_path):
         results = [subprocess.run(
             [sys.executable, "-c", "import sys; from pycapio.internals import *;"
              "pycapio_init(sys.argv[1], 'app', sys.argv[2], variant=sys.argv[3]); print('joined')",
-             str(tmp_path), workflow, variant], capture_output=True, text=True, timeout=20)
+             str(tmp_path), workflow, variant], env=os.environ | {"CAPIO_VARIANT": variant},
+            capture_output=True, text=True, timeout=20)
             for variant in ("fs", "memory")]
     finally:
         server.terminate()

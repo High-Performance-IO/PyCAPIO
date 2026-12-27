@@ -1,4 +1,4 @@
-"""The file system variant. Run with PYCAPIO_TEST_VARIANT=fs."""
+"""The file system variant. Run with CAPIO_VARIANT=fs."""
 import errno
 import os
 import pathlib
@@ -119,11 +119,26 @@ def test_errors(context):
 
 
 def test_variant_is_checked(capio):
-    with pytest.raises(PyCAPIOException, match="cannot change"):
+    with pytest.raises(PyCAPIOException, match="uses the fs variant.*CAPIO_VARIANT=memory"):
         pycapio_init(CAPIO_DIR=capio, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP,
                      variant="memory")
     with pytest.raises(PyCAPIOException, match="Unknown CAPIO variant"):
         pycapio_init(variant="disk")
+    pycapio_init(CAPIO_DIR=capio, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP, variant="fs")
+
+
+def test_context_checks_the_variant():
+    from pycapio import CapioContext
+    with pytest.raises(PyCAPIOException, match="uses the fs variant"):
+        CapioContext(capio_dir=CAPIO_DIR, variant="memory")(lambda: None)()
+
+
+def test_unknown_variant_is_not_imported():
+    result = subprocess.run([sys.executable, "-c", "import pycapio"],
+                            env=os.environ | {"CAPIO_VARIANT": "disk"},
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 1
+    assert "CAPIO_VARIANT='disk' is not a variant of CAPIO" in result.stderr
 
 
 def test_directory_must_exist(tmp_path):
@@ -131,6 +146,6 @@ def test_directory_must_exist(tmp_path):
         [sys.executable, "-c", "import sys; from pycapio.internals import *;"
          "pycapio_init(sys.argv[1], 'app', sys.argv[2], variant='fs')",
          str(tmp_path / "missing"), f"{WORKFLOW}_missing"],
-        capture_output=True, text=True, timeout=20)
+        env=os.environ | {"CAPIO_VARIANT": "fs"}, capture_output=True, text=True, timeout=20)
     assert result.returncode == 1
     assert "is not a directory" in result.stderr

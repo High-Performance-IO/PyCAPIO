@@ -6,8 +6,8 @@
  * classes as they are, and they hand what they leave to the kernel to syscall_no_intercept: on
  * macOS that is linux_syscall(), which does with the calls of macOS what Linux does. The headers in
  * interface/macos stand in for those that macOS lacks, and for <sys/syscall.h>, whose numbers have
- * another meaning there. Every file is compiled with this header included first: the module too,
- * for the types of Linux that CapioClient takes, but it makes no Linux system call.
+ * another meaning there. Every file is compiled with this header included first. PyCAPIO's own
+ * code uses the types of Linux that the handlers take, but makes no Linux system call.
  *
  * This layer is a workaround, to be removed. PyCAPIO calls CAPIO's handlers directly, and libc
  * when they do not take a call (High-Performance-IO/PyCAPIO#16): what is left is for the handlers,

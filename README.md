@@ -44,8 +44,10 @@ def read(path):
 data = read("example.txt")
 ```
 
-The files of the CAPIO directory stay in the memory of the CAPIO server. With `--variant fs`, or `variant="fs"` in
-`CapioContext`, they are in the directory itself. All the applications of a workflow must use the same variant.
+The files of the CAPIO directory stay in the memory of the CAPIO server. With `CAPIO_VARIANT=fs` in the environment
+of the process, or `--variant fs`, they are in the directory itself. The variant is chosen when `pycapio` is imported,
+and a process uses only one: `variant=` in `CapioContext` checks that it is the expected one. All the applications of a
+workflow must use the same variant.
 
 > [!IMPORTANT]
 > PyCAPIO intercepts the I/O that uses Python's built-in methods. For a script that relies on external libraries compiled
