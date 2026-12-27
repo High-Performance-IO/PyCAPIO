@@ -12,7 +12,7 @@ PyCAPIO works by monkey patching built-in IO methods and classes, interfacing th
 
 ## Installation
 
-PyCAPIO needs Python 3.10 or later.
+PyCAPIO needs Python 3.11 or later.
 
 ```bash
 pip install pycapio
