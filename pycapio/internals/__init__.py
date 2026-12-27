@@ -6,8 +6,8 @@ custom I/O modules that talk to the CAPIO server directly::
 
     from pycapio.internals import *
 
-All names below are defined in the compiled extension
-:mod:`pycapio._pycapio`, and documented in detail under *Native API*. There is a
+All names below are defined in the compiled extension of the variant that
+``CAPIO_VARIANT`` chose (see :mod:`pycapio`), and documented in detail under *Native API*. There is a
 ``pycapio_*`` function for each system call that CAPIO handles. It takes the
 arguments of its namesake in :mod:`os`, and raises :class:`OSError` when it
 fails, or :class:`NotImplementedError` when CAPIO does not support the call on a
@@ -135,7 +135,7 @@ Exported names:
     Write buffers.
 """
 
-from .._pycapio import (
+from .. import (
     CAPIO_DEFAULT_APP_NAME,
     CAPIO_DEFAULT_WORKFLOW_NAME,
     DirEntry,

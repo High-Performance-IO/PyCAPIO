@@ -69,7 +69,7 @@ def test_relpath():
 def test_exists_and_isfile_for_written_file(capio):
     path = f"{capio}/ospath_file.dat"
 
-    fd = pycapio_open(path, FILE_MODES["O_CREAT"], 0o777)
+    fd = pycapio_open(path, FILE_MODES["O_CREAT"] | FILE_MODES["O_WRONLY"], 0o777)
     assert fd != -1
     from pycapio.internals import PyCapioTextIOWrapper
 

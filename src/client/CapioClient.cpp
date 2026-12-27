@@ -1,30 +1,25 @@
 /*
- * A variant of the CAPIO client. Compiled once for each, with the classes of CAPIO's posix
- * component and CAPIO_MEM_STREAM set to 1 or 0: see CMakeLists.txt.
+ * The CAPIO client of the process. Compiled into each variant of the module, with the classes of
+ * CAPIO's posix component and CAPIO_MEM_STREAM set to 1 or 0: see CMakeLists.txt.
  */
 #include "CapioClient.hpp"
 
 #include <climits>
 #include <cstdlib>
 #include <memory>
-#include <mutex>
 
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "common/path.hpp"
-#include "common/syscall.hpp"
 
-#include "syscall/capio_syscall_adapter.hpp"
+#include "handlers/capio_process.hpp"
 #include "utils/client_requests.hpp"
-#include "utils/common.hpp"
+#include "utils/kernel.hpp"
 #include "utils/path_resolver.hpp"
 #include "utils/process_state.hpp"
 #include "utils/thread_context.hpp"
-
-#include "libcapio.hpp"
 
 namespace {
 
@@ -36,6 +31,9 @@ ThreadContext *client = nullptr;
 
 /// Protects the client. Replaced in the child of a fork, where its owner may not exist
 auto client_mutex = std::make_unique<std::mutex>();
+
+/// The client that disconnect() ended, until release()
+ThreadContext *ended = nullptr;
 
 /// Whether the parent of the next forked child announces it to the server
 bool announces_child = false;
@@ -54,43 +52,9 @@ bool under(const std::filesystem::path &directory, const std::filesystem::path &
     return !directory.empty() && PathResolver::isPrefix(directory, path);
 }
 
-/// The absolute path of @p path if CAPIO handles it, nothing otherwise
-std::optional<std::string> capio_path(const std::filesystem::path &path, const int dirfd) {
-    if (!connected || path.empty()) {
-        return {};
-    }
-    std::filesystem::path absolute = path;
-    if (path.is_relative()) {
-        if (dirfd != AT_FDCWD) {
-            char link[PATH_MAX + 1]{};
-            const auto known = fd_table->findPath(dirfd);
-            if (!known &&
-                readlink(("/proc/self/fd/" + std::to_string(dirfd)).c_str(), link, PATH_MAX) < 0) {
-                return {};
-            }
-            absolute = std::filesystem::path(known ? *known : link) / path;
-        } else if (PathResolver::isCapioPath(process_state->currentDir())) {
-            absolute = process_state->currentDir() / path;
-        } else {
-            std::error_code error;
-            absolute = std::filesystem::current_path(error) / path;
-            if (error) {
-                return {};
-            }
-        }
-    }
-    absolute = PathResolver::normalPath(absolute);
-    if (!PathResolver::isCapioPath(absolute) && under(given_capio_dir, absolute)) {
-        absolute = PathResolver::normalPath(PathResolver::capioDir() /
-                                            absolute.lexically_relative(given_capio_dir));
-    }
-    if (!PathResolver::isCapioPath(absolute) || is_forbidden_path(absolute.native())) {
-        return {};
-    }
-    return absolute.native();
-}
+} // namespace
 
-void connect() {
+void capio_client::connect() {
     const std::lock_guard lock(*client_mutex);
     given_capio_dir = PathResolver::normalPath(std::filesystem::absolute(std::getenv("CAPIO_DIR")));
 
@@ -122,7 +86,7 @@ void connect() {
     connected = true;
 }
 
-long disconnect() {
+long capio_client::disconnect() {
     const std::lock_guard lock(*client_mutex);
     if (!connected) {
         return -1;
@@ -134,42 +98,67 @@ long disconnect() {
         tid = ThreadContext::currentTid();
         CapioProcess::exitGroup();
     }
-    client = nullptr; // never deleted: that would unlink the queue all the clients share
+    ended  = client;
+    client = nullptr;
     use_client();
     connected = false;
     return tid;
 }
 
-long client_syscall(const long number, const long arg0, const long arg1, const long arg2,
-                    const long arg3, const long arg4, const long arg5) {
-    static constexpr auto table = CapioSyscallAdapter::buildSyscallTable();
-    if (connected && number >= 0 && number < CapioSyscallAdapter::tableSize) {
-        const std::lock_guard lock(*client_mutex);
-        use_client();
-        // The child of a fork becomes a client at its first call
-        if (ThreadContext::isCreatingProcess()) {
-            ThreadContext::settle(true, false);
-            client = thread_context;
-        }
-        try {
-            if (const CPResult_t result = table[number](arg0, arg1, arg2, arg3, arg4, arg5)) {
-                return *result;
-            }
-        } catch (const CapioUnimplementedException &error) {
-            throw CapioUnsupportedError(error.what());
-        }
-    }
-    return syscall_no_intercept(number, arg0, arg1, arg2, arg3, arg4, arg5);
+void capio_client::release() {
+    const std::lock_guard lock(*client_mutex);
+    delete ended;
+    ended = nullptr;
 }
 
-std::optional<std::string> fd_path(const int fd) {
+const std::filesystem::path &capio_client::capio_dir() { return PathResolver::capioDir(); }
+
+std::optional<std::string> capio_client::capio_path(const std::filesystem::path &path,
+                                                    const int dirfd) {
+    if (!connected || path.empty()) {
+        return {};
+    }
+    std::filesystem::path absolute = path;
+    if (path.is_relative()) {
+        if (dirfd != AT_FDCWD) {
+            // As CAPIO's PathResolver does
+            char link[PATH_MAX + 1]{};
+            const auto known = fd_table->findPath(dirfd);
+            if (!known &&
+                Kernel::readlinkAt(AT_FDCWD, ("/proc/self/fd/" + std::to_string(dirfd)).c_str(),
+                                   link, PATH_MAX) < 0) {
+                return {};
+            }
+            absolute = std::filesystem::path(known ? *known : link) / path;
+        } else if (PathResolver::isCapioPath(process_state->currentDir())) {
+            absolute = process_state->currentDir() / path;
+        } else {
+            std::error_code error;
+            absolute = std::filesystem::current_path(error) / path;
+            if (error) {
+                return {};
+            }
+        }
+    }
+    absolute = PathResolver::normalPath(absolute);
+    if (!PathResolver::isCapioPath(absolute) && under(given_capio_dir, absolute)) {
+        absolute = PathResolver::normalPath(PathResolver::capioDir() /
+                                            absolute.lexically_relative(given_capio_dir));
+    }
+    if (!PathResolver::isCapioPath(absolute) || is_forbidden_path(absolute.native())) {
+        return {};
+    }
+    return absolute.native();
+}
+
+std::optional<std::string> capio_client::fd_path(const int fd) {
     if (!connected || !fd_table->isFile(fd)) {
         return {};
     }
     return fd_table->findPath(fd);
 }
 
-void flush() {
+void capio_client::flush() {
     const std::lock_guard lock(*client_mutex);
     if (connected && !ThreadContext::isCreatingProcess()) {
         use_client();
@@ -177,7 +166,7 @@ void flush() {
     }
 }
 
-void fork_prepare() {
+void capio_client::fork_prepare() {
     if (connected) {
         const std::lock_guard lock(*client_mutex);
         use_client();
@@ -187,7 +176,7 @@ void fork_prepare() {
     }
 }
 
-void fork_parent(const int child) {
+void capio_client::fork_parent(const int child) {
     if (announces_child) {
         const std::lock_guard lock(*client_mutex);
         use_client();
@@ -196,7 +185,7 @@ void fork_parent(const int child) {
     }
 }
 
-void fork_child() {
+void capio_client::fork_child() {
     // The lock may be held by a thread that the child does not have: it is left as it is
     static_cast<void>(client_mutex.release());
     client_mutex = std::make_unique<std::mutex>();
@@ -207,20 +196,16 @@ void fork_child() {
     announces_child = false;
 }
 
-constexpr CapioClient CLIENT{MEMORY_MODE(true) FS_MODE(false),
-                             connect,
-                             disconnect,
-                             client_syscall,
-                             PathResolver::capioDir,
-                             capio_path,
-                             fd_path,
-                             flush,
-                             fork_prepare,
-                             fork_parent,
-                             fork_child};
-
-} // namespace
-
-extern "C" __attribute__((visibility("default"))) const CapioClient *pycapio_client() {
-    return &CLIENT;
+std::unique_lock<std::mutex> capio_client::enter() {
+    if (!connected) {
+        return {};
+    }
+    std::unique_lock lock(*client_mutex);
+    use_client();
+    // The child of a fork becomes a client at its first call
+    if (ThreadContext::isCreatingProcess()) {
+        ThreadContext::settle(true, false);
+        client = thread_context;
+    }
+    return lock;
 }

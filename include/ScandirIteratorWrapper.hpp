@@ -16,7 +16,7 @@
 class CapioDirEntry {
     std::filesystem::path base_path;
     std::string name_;
-    ino64_t ino_;
+    uint64_t ino_;
     unsigned char type_;
 
     /// @brief Whether the entry has the file type @p format (@c S_IF*).
@@ -28,7 +28,7 @@ class CapioDirEntry {
     /// @param name Name of the entry.
     /// @param ino  Inode number.
     /// @param type Type of the entry (@c DT_*).
-    CapioDirEntry(const std::filesystem::path &base, std::string name, ino64_t ino,
+    CapioDirEntry(const std::filesystem::path &base, std::string name, uint64_t ino,
                   unsigned char type);
 
     /// @brief Entry name (final path component).

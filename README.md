@@ -12,11 +12,14 @@ PyCAPIO works by monkey patching built-in IO methods and classes, interfacing th
 
 ## Installation
 
-PyCAPIO needs Python 3.10 or later.
+PyCAPIO needs Python 3.11 or later.
 
 ```bash
 pip install pycapio
 ```
+
+There are prebuilt packages for Linux. On macOS, where PyCAPIO is experimental, `pip` builds it from source: that needs
+Xcode's command line tools and CMake.
 
 ## Quick start
 
@@ -41,8 +44,10 @@ def read(path):
 data = read("example.txt")
 ```
 
-The files of the CAPIO directory stay in the memory of the CAPIO server. With `--variant fs`, or `variant="fs"` in
-`CapioContext`, they are in the directory itself. All the applications of a workflow must use the same variant.
+The files of the CAPIO directory stay in the memory of the CAPIO server. With `CAPIO_VARIANT=fs` in the environment
+of the process, or `--variant fs`, they are in the directory itself. The variant is chosen when `pycapio` is imported,
+and a process uses only one: `variant=` in `CapioContext` checks that it is the expected one. All the applications of a
+workflow must use the same variant.
 
 > [!IMPORTANT]
 > PyCAPIO intercepts the I/O that uses Python's built-in methods. For a script that relies on external libraries compiled

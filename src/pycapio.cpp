@@ -137,7 +137,8 @@ void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_ch
     }
 }
 
-PYBIND11_MODULE(_pycapio, m) {
+// Built once for each variant, as _pycapio_memory and _pycapio_fs: see CMakeLists.txt
+PYBIND11_MODULE(PYCAPIO_MODULE_NAME, m) {
 
     m.doc() = "Python bindings for the CAPIO methodology";
 
@@ -178,7 +179,7 @@ PYBIND11_MODULE(_pycapio, m) {
           py11::arg("capio_server_exec_path")       = "capio_server",
           py11::arg("capio_cl_configuration_file")  = "",
           py11::arg("await_server_timeout_seconds") = PYCAPIO_DEFAULT_SERVER_TIMEOUT,
-          py11::arg("variant")                      = PYCAPIO_MEMORY_VARIANT, ReleaseGil());
+          py11::arg("variant")                      = "", ReleaseGil());
 
     m.def("pycapio_teardown", &libcapio_teardown, "Teardown libcapio",
           py11::arg("teardown_server") = false, ReleaseGil());
@@ -187,7 +188,7 @@ PYBIND11_MODULE(_pycapio, m) {
           "Whether CAPIO is initialized in this process");
 
     m.def("pycapio_variant", &libcapio_variant,
-          "The CAPIO variant of this process, empty before the first initialization");
+          "The CAPIO variant of this module, which CAPIO_VARIANT chose");
 
     m.def("_resolve", &libcapio_resolve, "Absolute path of a CAPIO path", py11::arg("path"),
           py11::arg("dir_fd") = AT_FDCWD);

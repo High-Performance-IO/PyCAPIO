@@ -19,8 +19,8 @@ import runpy
 import stat
 import sys
 
-from pycapio import CapioContext, _BUILTIN_STACK
-from ._pycapio import CAPIO_DEFAULT_APP_NAME, CAPIO_DEFAULT_WORKFLOW_NAME
+from pycapio import (CAPIO_DEFAULT_APP_NAME, CAPIO_DEFAULT_WORKFLOW_NAME, CapioContext, _BUILTIN_STACK,
+                     pycapio_variant)
 
 
 def _on_disk(check, *path):
@@ -81,8 +81,10 @@ def main():
     ``--capio-cl``
         Path to a CAPIO-CL configuration file (default ``""``).
     ``--variant``
-        Where the files of the CAPIO directory are: ``memory`` (default) or
-        ``fs``, on the file system. All the steps of a workflow use the same.
+        Where the files of the CAPIO directory are: ``memory`` or ``fs``, on the
+        file system. All the steps of a workflow use the same. By default the
+        one of ``CAPIO_VARIANT``, else ``memory``: the launcher sets it, and
+        starts again, when it asks for the other one.
     ``script_path``
         Path to the Python script, package directory, or importable module to
         execute.
@@ -100,16 +102,20 @@ def main():
     parser.add_argument("--workflow-name", help="CAPIO workflow name", default=CAPIO_DEFAULT_WORKFLOW_NAME)
     parser.add_argument("--app-name", help="CAPIO app name", default=CAPIO_DEFAULT_APP_NAME)
     parser.add_argument("--capio-cl", help="CAPIO-CL config file path", default="")
-    parser.add_argument("--variant", choices=("memory", "fs"), default="memory",
-                        help="Keep CAPIO files in memory, or on the file system")
+    parser.add_argument("--variant", choices=("memory", "fs"),
+                        help="Keep CAPIO files in memory, or on the file system (default: "
+                             "CAPIO_VARIANT, else memory)")
     parser.add_argument("script_path", help="Path to the Python module / script to run")
     parser.add_argument("script_args", nargs=argparse.REMAINDER, help="Args for the script")
 
     args = parser.parse_args()
+    if args.variant is not None and args.variant != pycapio_variant():
+        # The variant is chosen when pycapio is imported, which has happened: start again with it
+        os.environ["CAPIO_VARIANT"] = args.variant
+        os.execv(sys.executable, [sys.executable, "-m", "pycapio", *sys.argv[1:]])
 
     @CapioContext(capio_dir=args.capio_dir, workflow_name=args.workflow_name, app_name=args.app_name,
-                  teardown_server=True, capio_cl_configuration_file=args.capio_cl,
-                  variant=args.variant)
+                  teardown_server=True, capio_cl_configuration_file=args.capio_cl)
     def _pycapio_launcher():
         """Resolve and execute the user-provided target inside the context."""
         # Update sys.argv so the target script sees its own arguments

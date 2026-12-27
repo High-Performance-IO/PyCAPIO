@@ -2,52 +2,64 @@
 #define PYCAPIO_CAPIO_CLIENT_HPP
 
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
 
 /**
- * @brief One variant of the CAPIO client.
+ * @brief The CAPIO client of the process.
  *
  * CAPIO builds its client twice from the same sources, for files in the memory of the server and
- * for files on the file system. PyCAPIO does the same: each variant is a library of its own, next
- * to the Python module, and a process loads the one it uses (see libcapio_init()).
+ * for files on the file system. PyCAPIO does the same: the module is built once for each variant,
+ * with the classes of CAPIO's posix component, and pycapio imports the one that @c CAPIO_VARIANT
+ * names (see CMakeLists.txt). The libcapio_* functions call the handlers of those classes, after
+ * enter().
  *
  * src/client/CapioClient.cpp implements it. The functions may be called from any thread.
  */
-struct CapioClient {
-    /// @brief Whether CAPIO files are in the memory of the server
-    bool in_memory;
+namespace capio_client {
 
-    /// @brief Become a client of the server, which must be ready. CAPIO reads its names from the
-    /// environment
-    void (*connect)();
+/// @brief Whether CAPIO files are in the memory of the server
+constexpr bool in_memory = CAPIO_MEM_STREAM;
 
-    /// @brief Tell the server that this process is done
-    /// @return the thread id the server knew this process by, or -1 if it was not a client
-    long (*disconnect)();
+/// @brief Become a client of the server, which must be ready. CAPIO reads its names from the
+/// environment
+void connect();
 
-    /// @brief Run a system call: see libcapio_syscall()
-    long (*syscall)(long number, long arg0, long arg1, long arg2, long arg3, long arg4, long arg5);
+/// @brief Tell the server that this process is done
+/// @return the thread id the server knew this process by, or -1 if it was not a client
+long disconnect();
 
-    /// @brief The resolved CAPIO directory
-    const std::filesystem::path &(*capio_dir)();
+/// @brief Free the client that disconnect() ended, and its queues: the server uses them until it
+/// has removed that of its replies
+void release();
 
-    /// @brief The absolute path of a path if CAPIO handles it, nothing otherwise
-    std::optional<std::string> (*capio_path)(const std::filesystem::path &path, int dirfd);
+/// @brief The resolved CAPIO directory
+const std::filesystem::path &capio_dir();
 
-    /// @brief The path of the CAPIO file of a descriptor, nothing if it is not one
-    std::optional<std::string> (*fd_path)(int fd);
+/// @brief The absolute path of a path if CAPIO handles it, nothing otherwise
+std::optional<std::string> capio_path(const std::filesystem::path &path, int dirfd);
 
-    void (*flush)();                ///< See libcapio_flush()
-    void (*fork_prepare)();         ///< See libcapio_fork_prepare()
-    void (*fork_parent)(int child); ///< See libcapio_fork_parent()
-    void (*fork_child)();           ///< See libcapio_fork_child()
-};
+/// @brief The path of the CAPIO file of a descriptor, nothing if it is not one
+std::optional<std::string> fd_path(int fd);
 
-/// @brief Name of the function of a client library that returns its CapioClient
-constexpr char PYCAPIO_CLIENT_SYMBOL[] = "pycapio_client";
+void flush();                ///< See libcapio_flush()
+void fork_prepare();         ///< See libcapio_fork_prepare()
+void fork_parent(int child); ///< See libcapio_fork_parent()
+void fork_child();           ///< See libcapio_fork_child()
 
-/// @brief Type of that function
-using CapioClientGetter = const CapioClient *(*)();
+/**
+ * @brief Make the client of the process the one of this thread, for a handler to run.
+ *
+ * What the hook of CAPIO's interception library does around an intercepted call. The threads of
+ * the process share one CAPIO client, as they share their descriptors: one call at a time talks to
+ * the server.
+ *
+ * @return The lock to hold while the handler runs. It owns nothing while the process is not a
+ * client, and no handler must run.
+ */
+std::unique_lock<std::mutex> enter();
+
+} // namespace capio_client
 
 #endif // PYCAPIO_CAPIO_CLIENT_HPP

@@ -6,7 +6,6 @@
 #include <optional>
 
 #include <sys/stat.h>
-#include <sys/syscall.h>
 
 #include "libcapio.hpp"
 
@@ -57,8 +56,7 @@ std::string OsPath::abspath(const std::filesystem::path &path) {
     std::filesystem::path absolute = path;
     if (!path.is_absolute()) {
         std::string directory(PATH_MAX, '\0'); // may be a CAPIO one, which the kernel does not know
-        const long result = libcapio_syscall(SYS_getcwd, reinterpret_cast<long>(directory.data()),
-                                             static_cast<long>(directory.size()));
+        const long result = libcapio_getcwd(directory.data(), directory.size());
         if (result < 0) {
             throw CapioOsError(static_cast<int>(-result));
         }

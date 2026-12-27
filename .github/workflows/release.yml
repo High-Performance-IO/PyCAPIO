@@ -48,7 +48,9 @@ jobs:
         run: python -m pip install --upgrade cibuildwheel
       - name: Build wheels
         env:
-          CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-* cp314-*"
+          CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-* cp315-*"
+          # Builds for a Python release also before its final version is out
+          CIBW_ENABLE: cpython-prerelease
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_SKIP: "*-musllinux_*"

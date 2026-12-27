@@ -3,9 +3,6 @@ import os
 import pytest
 
 from pycapio.internals import *
-
-CAPIO_DIR = "/tmp"
-
 from pycapio import (
     mkdir_proxy,
     makedirs_proxy,
