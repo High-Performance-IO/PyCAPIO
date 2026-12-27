@@ -1,6 +1,7 @@
 #ifndef PYCAPIO_LIBCAPIO_HPP
 #define PYCAPIO_LIBCAPIO_HPP
 
+#include <cerrno>
 #include <exception>
 #include <filesystem>
 #include <stdexcept>
@@ -11,6 +12,8 @@
 #include <sys/types.h>
 
 #include "common/constants.hpp"
+
+#include "CapioClient.hpp"
 
 /**
  * @brief A failed CAPIO call, raised in Python as the matching subclass of @c OSError.
@@ -129,27 +132,31 @@ bool libcapio_in_memory();
 /// @brief The resolved CAPIO directory.
 std::filesystem::path libcapio_get_capio_dir();
 
+/// @brief The CAPIO client of the process, @c nullptr while CAPIO is not initialised.
+const CapioClient *libcapio_client();
+
 /**
- * @brief Issue a system call through CAPIO.
+ * @brief Run a call through CAPIO, or through libc when CAPIO does not take it.
  *
- * Does what the hook of CAPIO's interception library does for an intercepted call: the handler
- * that CAPIO registers for @p number runs it or, when CAPIO does not handle the call, the kernel.
- * All the other functions of this file are built on this one.
+ * What the hook of CAPIO's interception library does for an intercepted call: the handler of CAPIO
+ * runs it or, when it returns @c CAPIO_TO_KERNEL, the kernel does. All the other functions of this
+ * file are built on this one.
  *
- * The threads of the process share one CAPIO client, as they share their descriptors: one call at
- * a time talks to the server.
- *
- * @param number Number of the system call (@c SYS_*).
- * @param arg0 First argument, as the kernel takes it.
- * @param arg1 Second argument.
- * @param arg2 Third argument.
- * @param arg3 Fourth argument.
- * @param arg4 Fifth argument.
- * @param arg5 Sixth argument.
+ * @param capio Takes the client, and calls one of its handlers.
+ * @param kernel Makes the same call with libc, or with Platform for a call that only Linux has:
+ * it returns -1 and sets @c errno on error.
  * @return The result of the call, or the negated @c errno value on error.
  */
-long libcapio_syscall(long number, long arg0 = 0, long arg1 = 0, long arg2 = 0, long arg3 = 0,
-                      long arg4 = 0, long arg5 = 0);
+template <typename Capio, typename Kernel>
+long libcapio_run(const Capio capio, const Kernel kernel) {
+    if (const CapioClient *client = libcapio_client()) {
+        if (const CapioClient::Result result = capio(*client)) {
+            return *result;
+        }
+    }
+    const long result = kernel();
+    return result == -1 ? -errno : result;
+}
 
 /**
  * @brief Whether CAPIO handles a path.
@@ -222,6 +229,20 @@ long libcapio_getdents(int fd, char *buf, size_t size);
  * @return The resulting absolute offset, or the negated @c errno value on error.
  */
 long libcapio_lseek(int fd, long offset, int whence);
+
+/**
+ * @brief Operate on a file descriptor, with an integer argument.
+ * @return What @c fcntl returns for @p cmd, or the negated @c errno value on error.
+ */
+long libcapio_fcntl(int fd, int cmd, long arg = 0);
+
+/**
+ * @brief The current directory, which may be a CAPIO one that the kernel does not know.
+ * @param buf Destination of the path.
+ * @param size Size of @p buf.
+ * @return The length of the path with its terminator, or the negated @c errno value on error.
+ */
+long libcapio_getcwd(char *buf, size_t size);
 
 /**
  * @brief Retrieve the metadata of a path.

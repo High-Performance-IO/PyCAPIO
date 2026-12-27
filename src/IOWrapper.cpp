@@ -5,7 +5,6 @@
 #include <utility>
 
 #include <fcntl.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "libcapio.hpp"
@@ -24,8 +23,7 @@ bool starts_character(const char byte) { return (static_cast<unsigned char>(byte
 template <IOMode Mode>
 IOWrapper<Mode>::IOWrapper(const int fd, const uint64_t chunk_size)
     : _file_descriptor(fd), _chunk_size(std::max<uint64_t>(chunk_size, 1)),
-      _access_mode(static_cast<int>(checked(libcapio_syscall(SYS_fcntl, fd, F_GETFL))) &
-                   O_ACCMODE) {}
+      _access_mode(static_cast<int>(checked(libcapio_fcntl(fd, F_GETFL))) & O_ACCMODE) {}
 
 template <IOMode Mode> IOWrapper<Mode>::~IOWrapper() {
     try {

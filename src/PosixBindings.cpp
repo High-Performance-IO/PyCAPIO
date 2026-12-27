@@ -10,10 +10,11 @@
 #include <fcntl.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
-#include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include "Platform.hpp"
@@ -25,14 +26,13 @@ using Path   = std::filesystem::path;
 
 namespace {
 
-/// Convert an argument of a system call to what the kernel takes
-template <typename T> long raw(T *pointer) { return reinterpret_cast<long>(pointer); }
-long raw(const long value) { return value; }
+/// The client, as the first lambda of a call takes it
+using Client = const CapioClient &;
 
-/// Issue a system call without the GIL: it may wait for another process, or thread
-template <typename... Args> long invoke(const long number, const Args... args) {
+/// Run a call without the GIL: it may wait for another process, or thread. See libcapio_run()
+template <typename Capio, typename Kernel> long invoke(const Capio capio, const Kernel kernel) {
     const py::gil_scoped_release release;
-    return libcapio_syscall(number, raw(args)...);
+    return libcapio_run(capio, kernel);
 }
 
 long check(const long result, const std::string &path = "") {
@@ -42,23 +42,25 @@ long check(const long result, const std::string &path = "") {
     return result;
 }
 
-/// Issue a system call, and raise OSError if it fails
-template <typename... Args> long call(const long number, const Args... args) {
-    return check(invoke(number, args...));
+/// Run a call, and raise OSError if it fails
+template <typename Capio, typename Kernel> long call(const Capio capio, const Kernel kernel) {
+    return check(invoke(capio, kernel));
 }
 
-/// A path and its directory, as the *at() system calls take them
+/// A path and its directory, as the *at() calls take them
 struct Target {
     std::string path;
     int dirfd;
 
     Target(const Path &path, const int dirfd) : path(libcapio_resolve(path, dirfd)), dirfd(dirfd) {}
+
+    [[nodiscard]] const char *name() const { return path.c_str(); }
 };
 
-/// Issue a system call on a path, and raise OSError with the path if it fails
-template <typename... Args>
-long call_at(const long number, const Target &target, const Args... args) {
-    return check(invoke(number, target.dirfd, target.path.c_str(), args...), target.path);
+/// Run a call on a path, and raise OSError with the path if it fails
+template <typename Capio, typename Kernel>
+long call_at(const Target &target, const Capio capio, const Kernel kernel) {
+    return check(invoke(capio, kernel), target.path);
 }
 
 py::object make_stat(const struct stat &info) {
@@ -90,7 +92,11 @@ py::object make_stat(const struct stat &info) {
 
 py::object stat_path(const Path &path, const int dirfd, const bool follow_symlinks) {
     struct stat info{};
-    call_at(SYS_newfstatat, Target(path, dirfd), &info, follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW);
+    const Target target(path, dirfd);
+    const int flags = follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW;
+    call_at(
+        target, [&](Client c) { return c.fstatat(dirfd, target.name(), &info, flags); },
+        [&] { return ::fstatat(dirfd, target.name(), &info, flags); });
     return make_stat(info);
 }
 
@@ -142,47 +148,57 @@ void register_descriptors(py::module_ &m) {
         "Open a file and return its descriptor", py::arg("path"), py::arg("flags"),
         py::arg("mode") = 0777, py::arg("dir_fd") = AT_FDCWD);
     m.def(
-        "pycapio_close", [](const int fd) { call(SYS_close, fd); }, "Close a descriptor",
-        py::arg("fd"));
-#ifdef SYS_close_range
+        "pycapio_close",
+        [](const int fd) {
+            call([&](Client c) { return c.close(fd); }, [&] { return ::close(fd); });
+        },
+        "Close a descriptor", py::arg("fd"));
     m.def(
         "pycapio_close_range",
         [](const unsigned first, const unsigned last, const unsigned flags) {
-            call(SYS_close_range, first, last, flags);
+            call([&](Client c) { return c.close_range(first, last, flags); },
+                 [&] { return Platform::close_range(first, last, flags); });
         },
         "Close the descriptors from first to last, both included", py::arg("first"),
         py::arg("last"), py::arg("flags") = 0);
-#endif
     m.def(
-        "pycapio_dup", [](const int fd) { return call(SYS_dup, fd); }, "Duplicate a descriptor",
-        py::arg("fd"));
+        "pycapio_dup",
+        [](const int fd) {
+            return call([&](Client c) { return c.dup(fd); }, [&] { return ::dup(fd); });
+        },
+        "Duplicate a descriptor", py::arg("fd"));
     m.def(
         "pycapio_dup2",
         [](const int fd, const int fd2, const bool inheritable) {
             if (fd == fd2) { // an error for dup3
-                call(SYS_fcntl, fd, F_GETFD);
+                check(libcapio_fcntl(fd, F_GETFD));
                 return static_cast<long>(fd2);
             }
-            return call(SYS_dup3, fd, fd2, inheritable ? 0 : O_CLOEXEC);
+            const int flags = inheritable ? 0 : O_CLOEXEC;
+            return call([&](Client c) { return c.dup3(fd, fd2, flags); },
+                        [&] { return Platform::dup3(fd, fd2, flags); });
         },
         "Duplicate a descriptor onto another one", py::arg("fd"), py::arg("fd2"),
         py::arg("inheritable") = true);
     m.def(
         "pycapio_fcntl",
-        [](const int fd, const int cmd, const long arg) { return call(SYS_fcntl, fd, cmd, arg); },
+        [](const int fd, const int cmd, const long arg) {
+            return check(libcapio_fcntl(fd, cmd, arg));
+        },
         "Operate on a descriptor, with an integer argument", py::arg("fd"), py::arg("cmd"),
         py::arg("arg") = 0);
     m.def(
         "pycapio_ioctl",
         [](const int fd, const unsigned long request, const long arg) {
-            return call(SYS_ioctl, fd, static_cast<long>(request), arg);
+            return call([&](Client c) { return c.ioctl(fd, request, arg); },
+                        [&] { return ::ioctl(fd, request, arg); });
         },
         "Control a device, with an integer argument", py::arg("fd"), py::arg("request"),
         py::arg("arg") = 0);
     m.def(
         "pycapio_lseek",
         [](const int fd, const long offset, const int whence) {
-            return call(SYS_lseek, fd, offset, whence);
+            return check(libcapio_lseek(fd, offset, whence));
         },
         "Move the offset of a descriptor", py::arg("fd"), py::arg("offset"),
         py::arg("whence") = SEEK_SET);
@@ -192,44 +208,57 @@ void register_data(py::module_ &m) {
     m.def(
         "pycapio_read",
         [](const int fd, const long n) {
-            return read_bytes(n, [&](char *data) { return invoke(SYS_read, fd, data, n); });
+            return read_bytes(n, [&](char *data) {
+                const py::gil_scoped_release release;
+                return libcapio_read(fd, data, n);
+            });
         },
         "Read at most n bytes", py::arg("fd"), py::arg("n"));
     m.def(
         "pycapio_pread",
         [](const int fd, const long n, const long offset) {
-            return read_bytes(n,
-                              [&](char *data) { return invoke(SYS_pread64, fd, data, n, offset); });
+            return read_bytes(n, [&](char *data) {
+                return invoke([&](Client c) { return c.pread(fd, n, offset); },
+                              [&] { return ::pread(fd, data, n, offset); });
+            });
         },
         "Read at most n bytes at an offset", py::arg("fd"), py::arg("n"), py::arg("offset"));
     m.def(
         "pycapio_readv",
         [](const int fd, const py::iterable &buffers) {
             const Buffers vectors(buffers, true);
-            return call(SYS_readv, fd, vectors.data(), vectors.size());
+            return call([&](Client c) { return c.readv(fd, vectors.data(), vectors.size()); },
+                        [&] { return ::readv(fd, vectors.data(), vectors.size()); });
         },
         "Read into writable buffers", py::arg("fd"), py::arg("buffers"));
     m.def(
         "pycapio_preadv",
         [](const int fd, const py::iterable &buffers, const long offset) {
             const Buffers vectors(buffers, true);
-            return call(SYS_preadv, fd, vectors.data(), vectors.size(), offset, 0);
+            return call(
+                [&](Client c) { return c.preadv(fd, vectors.data(), vectors.size(), offset); },
+                [&] { return ::preadv(fd, vectors.data(), vectors.size(), offset); });
         },
         "Read into writable buffers at an offset", py::arg("fd"), py::arg("buffers"),
         py::arg("offset"));
     m.def(
         "pycapio_write",
         [](const int fd, const py::buffer &data) {
-            const auto info = data.request();
-            return call(SYS_write, fd, static_cast<const char *>(info.ptr),
-                        static_cast<long>(info.size * info.itemsize));
+            const auto info  = data.request();
+            const auto bytes = static_cast<const char *>(info.ptr);
+            const auto size  = static_cast<size_t>(info.size * info.itemsize);
+            return check([&] {
+                const py::gil_scoped_release release;
+                return libcapio_write(fd, bytes, size);
+            }());
         },
         "Write bytes", py::arg("fd"), py::arg("data"));
     m.def(
         "pycapio_writev",
         [](const int fd, const py::iterable &buffers) {
             const Buffers vectors(buffers, false);
-            return call(SYS_writev, fd, vectors.data(), vectors.size());
+            return call([&](Client c) { return c.writev(fd, vectors.data(), vectors.size()); },
+                        [&] { return ::writev(fd, vectors.data(), vectors.size()); });
         },
         "Write buffers", py::arg("fd"), py::arg("buffers"));
     m.def(
@@ -244,15 +273,14 @@ void register_data(py::module_ &m) {
         "Make what was written to a descriptor durable", py::arg("fd"));
     m.def("pycapio_flush", &libcapio_flush, "Send the server the data still in the write cache",
           py::call_guard<py::gil_scoped_release>());
-#ifdef SYS_sync_file_range
     m.def(
         "pycapio_sync_file_range",
         [](const int fd, const long offset, const long nbytes, const unsigned flags) {
-            call(SYS_sync_file_range, fd, offset, nbytes, flags);
+            call([&](Client c) { return c.sync_file_range(fd); },
+                 [&] { return Platform::sync_file_range(fd, offset, nbytes, flags); });
         },
         "Sync a part of a file", py::arg("fd"), py::arg("offset"), py::arg("nbytes"),
         py::arg("flags"));
-#endif
 
     using Offset          = std::optional<loff_t>;
     const auto pointer_to = [](Offset &offset) { return offset ? &*offset : nullptr; };
@@ -260,15 +288,18 @@ void register_data(py::module_ &m) {
         "pycapio_copy_file_range",
         [pointer_to](const int src, const int dst, const long count, Offset offset_src,
                      Offset offset_dst) {
-            return call(SYS_copy_file_range, src, pointer_to(offset_src), dst,
-                        pointer_to(offset_dst), count, 0);
+            loff_t *from = pointer_to(offset_src), *to = pointer_to(offset_dst);
+            return call([&](Client c) { return c.copy_file_range(src, from, dst, to, count, 0); },
+                        [&] { return Platform::copy_file_range(src, from, dst, to, count, 0); });
         },
         "Copy bytes from a file to another", py::arg("src"), py::arg("dst"), py::arg("count"),
         py::arg("offset_src") = py::none(), py::arg("offset_dst") = py::none());
     m.def(
         "pycapio_sendfile",
         [pointer_to](const int out_fd, const int in_fd, Offset offset, const long count) {
-            return call(SYS_sendfile, out_fd, in_fd, pointer_to(offset), count);
+            loff_t *from = pointer_to(offset);
+            return call([&](Client c) { return c.sendfile(out_fd, in_fd, from, count); },
+                        [&] { return Platform::sendfile(out_fd, in_fd, from, count); });
         },
         "Copy bytes between descriptors", py::arg("out_fd"), py::arg("in_fd"), py::arg("offset"),
         py::arg("count"));
@@ -276,8 +307,9 @@ void register_data(py::module_ &m) {
         "pycapio_splice",
         [pointer_to](const int src, const int dst, const long count, Offset offset_src,
                      Offset offset_dst, const unsigned flags) {
-            return call(SYS_splice, src, pointer_to(offset_src), dst, pointer_to(offset_dst), count,
-                        flags);
+            loff_t *from = pointer_to(offset_src), *to = pointer_to(offset_dst);
+            return call([&](Client c) { return c.splice(src, from, dst, count); },
+                        [&] { return Platform::splice(src, from, dst, to, count, flags); });
         },
         "Move bytes to or from a pipe", py::arg("src"), py::arg("dst"), py::arg("count"),
         py::arg("offset_src") = py::none(), py::arg("offset_dst") = py::none(),
@@ -296,7 +328,7 @@ void register_metadata(py::module_ &m) {
         "pycapio_fstat",
         [](const int fd) {
             struct stat info{};
-            call(SYS_fstat, fd, &info);
+            call([&](Client c) { return c.fstat(fd, &info); }, [&] { return ::fstat(fd, &info); });
             return make_stat(info);
         },
         "Metadata of a descriptor", py::arg("fd"));
@@ -304,7 +336,11 @@ void register_metadata(py::module_ &m) {
         "pycapio_statx",
         [](const Path &path, const int flags, const unsigned mask, const int dir_fd) {
             struct statx info{};
-            call_at(SYS_statx, Target(path, dir_fd), flags, mask, &info);
+            const Target target(path, dir_fd);
+            call_at(
+                target,
+                [&](Client c) { return c.statx(dir_fd, target.name(), flags, mask, &info); },
+                [&] { return Platform::statx(dir_fd, target.name(), flags, mask, &info); });
             const auto time = [](const statx_timestamp &from) {
                 return static_cast<long long>(from.tv_sec) * 1000000000LL + from.tv_nsec;
             };
@@ -330,7 +366,8 @@ void register_metadata(py::module_ &m) {
         "pycapio_fstatfs",
         [](const int fd) {
             struct statfs info{};
-            call(SYS_fstatfs, fd, &info);
+            call([&](Client c) { return c.fstatfs(fd, &info); },
+                 [&] { return ::fstatfs(fd, &info); });
             py::dict result;
             result["f_type"]    = static_cast<long>(info.f_type);
             result["f_bsize"]   = static_cast<long>(info.f_bsize);
@@ -347,42 +384,64 @@ void register_metadata(py::module_ &m) {
         "pycapio_access",
         [](const Path &path, const int mode, const int dir_fd) {
             const Target target(path, dir_fd);
-            return invoke(SYS_faccessat, target.dirfd, target.path.c_str(), mode) == 0;
+            return invoke([&](Client c) { return c.faccessat(dir_fd, target.name(), mode); },
+                          [&] { return ::faccessat(dir_fd, target.name(), mode, 0); }) == 0;
         },
         "Whether a path can be accessed", py::arg("path"), py::arg("mode"),
         py::arg("dir_fd") = AT_FDCWD);
     m.def(
         "pycapio_chmod",
         [](const Path &path, const mode_t mode, const int dir_fd) {
-            call_at(SYS_fchmodat, Target(path, dir_fd), mode);
+            const Target target(path, dir_fd);
+            call_at(
+                target, [&](Client c) { return c.fchmodat(dir_fd, target.name(), mode); },
+                [&] { return ::fchmodat(dir_fd, target.name(), mode, 0); });
         },
         "Change the permissions of a path", py::arg("path"), py::arg("mode"),
         py::arg("dir_fd") = AT_FDCWD);
     m.def(
-        "pycapio_fchmod", [](const int fd, const mode_t mode) { call(SYS_fchmod, fd, mode); },
+        "pycapio_fchmod",
+        [](const int fd, const mode_t mode) {
+            call([&](Client c) { return c.fchmod(fd, mode); }, [&] { return ::fchmod(fd, mode); });
+        },
         "Change the permissions of a descriptor", py::arg("fd"), py::arg("mode"));
     // -1 leaves an owner as it is
     m.def(
         "pycapio_chown",
         [](const Path &path, const long uid, const long gid, const int dir_fd,
            const bool follow_symlinks) {
-            call_at(SYS_fchownat, Target(path, dir_fd), uid, gid,
-                    follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW);
+            const Target target(path, dir_fd);
+            const int flags  = follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW;
+            const auto user  = static_cast<uid_t>(uid);
+            const auto group = static_cast<gid_t>(gid);
+            call_at(
+                target,
+                [&](Client c) { return c.fchownat(dir_fd, target.name(), user, group, flags); },
+                [&] { return ::fchownat(dir_fd, target.name(), user, group, flags); });
         },
         "Change the owner of a path", py::arg("path"), py::arg("uid"), py::arg("gid"),
         py::arg("dir_fd") = AT_FDCWD, py::arg("follow_symlinks") = true);
     m.def(
         "pycapio_fchown",
-        [](const int fd, const long uid, const long gid) { call(SYS_fchown, fd, uid, gid); },
+        [](const int fd, const long uid, const long gid) {
+            const auto user  = static_cast<uid_t>(uid);
+            const auto group = static_cast<gid_t>(gid);
+            call([&](Client c) { return c.fchown(fd, user, group); },
+                 [&] { return ::fchown(fd, user, group); });
+        },
         "Change the owner of a descriptor", py::arg("fd"), py::arg("uid"), py::arg("gid"));
     m.def(
         "pycapio_getxattr",
         [](const Path &path, const std::string &name, const bool follow_symlinks) {
             const auto resolved = libcapio_resolve(path);
             return py::bytes(read_attribute([&](char *data, const long size) {
-                return check(invoke(follow_symlinks ? SYS_getxattr : SYS_lgetxattr,
-                                    resolved.c_str(), name.c_str(), data, size),
-                             resolved);
+                return check(
+                    invoke([&](Client c) { return c.getxattr(resolved.c_str(), follow_symlinks); },
+                           [&] {
+                               return Platform::getxattr(resolved.c_str(), name.c_str(), data, size,
+                                                         follow_symlinks);
+                           }),
+                    resolved);
             }));
         },
         "Value of an extended attribute of a path", py::arg("path"), py::arg("name"),
@@ -391,15 +450,18 @@ void register_metadata(py::module_ &m) {
         "pycapio_fgetxattr",
         [](const int fd, const std::string &name) {
             return py::bytes(read_attribute([&](char *data, const long size) {
-                return call(SYS_fgetxattr, fd, name.c_str(), data, size);
+                return call([&](Client c) { return c.fgetxattr(fd, name.c_str()); },
+                            [&] { return Platform::fgetxattr(fd, name.c_str(), data, size); });
             }));
         },
         "Value of an extended attribute of a descriptor", py::arg("fd"), py::arg("name"));
     m.def(
         "pycapio_flistxattr",
         [](const int fd) {
-            const auto names = read_attribute(
-                [&](char *data, const long size) { return call(SYS_flistxattr, fd, data, size); });
+            const auto names = read_attribute([&](char *data, const long size) {
+                return call([&](Client c) { return c.flistxattr(fd); },
+                            [&] { return Platform::flistxattr(fd, data, size); });
+            });
             std::vector<std::string> result;
             for (size_t start = 0; start < names.size(); start += result.back().size() + 1) {
                 result.emplace_back(names.c_str() + start);
@@ -413,7 +475,10 @@ void register_directories(py::module_ &m) {
     m.def(
         "pycapio_mkdir",
         [](const Path &path, const mode_t mode, const int dir_fd) {
-            call_at(SYS_mkdirat, Target(path, dir_fd), mode);
+            const Target target(path, dir_fd);
+            call_at(
+                target, [&](Client c) { return c.mkdirat(dir_fd, target.name(), mode); },
+                [&] { return ::mkdirat(dir_fd, target.name(), mode); });
         },
         "Create a directory", py::arg("path"), py::arg("mode") = 0777,
         py::arg("dir_fd") = AT_FDCWD);
@@ -424,7 +489,9 @@ void register_directories(py::module_ &m) {
         if (libcapio_is_capio_path(path, dir_fd) && target.path == libcapio_get_capio_dir()) {
             throw CapioOsError(flags == AT_REMOVEDIR ? EBUSY : EISDIR, target.path);
         }
-        call_at(SYS_unlinkat, target, flags);
+        call_at(
+            target, [&](Client c) { return c.unlinkat(dir_fd, target.name(), flags); },
+            [&] { return ::unlinkat(dir_fd, target.name(), flags); });
     };
     m.def(
         "pycapio_rmdir",
@@ -443,7 +510,15 @@ void register_directories(py::module_ &m) {
                 throw CapioOsError(EXDEV, src);
             }
             const Target from(src, src_dir_fd), to(dst, dst_dir_fd);
-            call_at(SYS_renameat2, from, to.dirfd, to.path.c_str(), flags);
+            call_at(
+                from,
+                [&](Client c) {
+                    return c.renameat2(src_dir_fd, from.name(), dst_dir_fd, to.name(), flags);
+                },
+                [&] {
+                    return Platform::renameat2(src_dir_fd, from.name(), dst_dir_fd, to.name(),
+                                               flags);
+                });
         },
         "Rename a file or a directory", py::arg("src"), py::arg("dst"),
         py::arg("src_dir_fd") = AT_FDCWD, py::arg("dst_dir_fd") = AT_FDCWD, py::arg("flags") = 0);
@@ -466,17 +541,22 @@ void register_directories(py::module_ &m) {
         "pycapio_chdir",
         [](const Path &path) {
             const auto resolved = libcapio_resolve(path);
-            check(invoke(SYS_chdir, resolved.c_str()), resolved);
+            check(invoke([&](Client c) { return c.chdir(resolved.c_str()); },
+                         [&] { return ::chdir(resolved.c_str()); }),
+                  resolved);
         },
         "Change the current directory", py::arg("path"));
     m.def(
-        "pycapio_fchdir", [](const int fd) { call(SYS_fchdir, fd); },
+        "pycapio_fchdir",
+        [](const int fd) {
+            call([&](Client c) { return c.fchdir(fd); }, [&] { return ::fchdir(fd); });
+        },
         "Change the current directory to the one of a descriptor", py::arg("fd"));
     m.def(
         "pycapio_getcwd",
         [] {
             std::string path(PATH_MAX, '\0');
-            call(SYS_getcwd, path.data(), static_cast<long>(path.size()));
+            check(libcapio_getcwd(path.data(), path.size()));
             return std::string(path.c_str());
         },
         "The current directory");
@@ -484,7 +564,11 @@ void register_directories(py::module_ &m) {
 
 void register_process(py::module_ &m) {
     m.def(
-        "pycapio_umask", [](const mode_t mask) { return call(SYS_umask, mask); },
+        "pycapio_umask",
+        [](const mode_t mask) {
+            return call([&](Client c) { return c.umask(mask); },
+                        [&] { return static_cast<long>(::umask(mask)); });
+        },
         "Set the umask, and return the previous one", py::arg("mask"));
     m.def(
         "pycapio_execve",
@@ -502,7 +586,10 @@ void register_process(py::module_ &m) {
                 return result;
             };
             const auto arguments = pointers(argv), environment = pointers(variables);
-            check(invoke(SYS_execve, path.c_str(), arguments.data(), environment.data()), path);
+            check(invoke(
+                      [](Client c) { return c.execve(); },
+                      [&] { return ::execve(path.c_str(), arguments.data(), environment.data()); }),
+                  path);
         },
         "Replace the program: one that uses CAPIO too inherits the CAPIO descriptors",
         py::arg("path"), py::arg("argv"), py::arg("env"));

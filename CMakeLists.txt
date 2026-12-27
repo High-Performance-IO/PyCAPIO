@@ -78,7 +78,9 @@ if (CAPIO_LOG AND CMAKE_BUILD_TYPE STREQUAL "Debug")
 endif ()
 
 # CAPIO's posix component is written for Linux: on macOS, include/interface/macos.hpp gives it the
-# names it uses, include/interface/macos the headers, and src/interface/macos.cpp runs its system calls
+# names it uses, include/interface/macos the headers, and src/interface/macos.cpp runs its system
+# calls. Only the client needs the last one: the module calls CAPIO's handlers, and libc when they
+# do not take a call (High-Performance-IO/PyCAPIO#16)
 set(PYCAPIO_COMPAT_SOURCES)
 set(PYCAPIO_COMPAT_INCLUDES "${CMAKE_SOURCE_DIR}/include/compat")
 set(PYCAPIO_COMPAT_OPTIONS)
@@ -97,6 +99,7 @@ function(pycapio_add_client TARGET_NAME MEM_STREAM)
     add_library(${TARGET_NAME} MODULE
             ${CAPIO_CLIENT_SOURCES}
             ${CMAKE_SOURCE_DIR}/src/client/CapioClient.cpp
+            ${CMAKE_SOURCE_DIR}/src/Platform.cpp
             ${PYCAPIO_COMPAT_SOURCES}
     )
     set_target_properties(${TARGET_NAME} PROPERTIES PREFIX "" SUFFIX ".so")
@@ -129,7 +132,7 @@ pycapio_add_client(_capio_fs 0)
 
 file(GLOB PYCAPIO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
 
-pybind11_add_module(_pycapio ${PYCAPIO_SOURCES} ${PYCAPIO_COMPAT_SOURCES})
+pybind11_add_module(_pycapio ${PYCAPIO_SOURCES})
 target_compile_definitions(_pycapio PRIVATE ${CAPIO_DEFINITIONS})
 target_include_directories(_pycapio PRIVATE ${CMAKE_SOURCE_DIR}/include ${PYCAPIO_COMPAT_INCLUDES})
 target_include_directories(_pycapio SYSTEM PRIVATE ${capio_SOURCE_DIR}/capio)

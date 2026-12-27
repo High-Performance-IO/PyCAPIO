@@ -1,9 +1,17 @@
 #ifndef PYCAPIO_CAPIO_CLIENT_HPP
 #define PYCAPIO_CAPIO_CLIENT_HPP
 
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
+
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/types.h>
+#include <sys/uio.h>
+
+#include "common/dirent.hpp"
 
 /**
  * @brief One variant of the CAPIO client.
@@ -15,6 +23,9 @@
  * src/client/CapioClient.cpp implements it. The functions may be called from any thread.
  */
 struct CapioClient {
+    /// @brief What a handler returns: see the handlers below
+    using Result = std::optional<long>;
+
     /// @brief Whether CAPIO files are in the memory of the server
     bool in_memory;
 
@@ -30,8 +41,63 @@ struct CapioClient {
     /// it has removed that of its replies
     void (*release)();
 
-    /// @brief Run a system call: see libcapio_syscall()
-    long (*syscall)(long number, long arg0, long arg1, long arg2, long arg3, long arg4, long arg5);
+    /**
+     * @name CAPIO's handlers
+     *
+     * The handlers of CAPIO's posix component that PyCAPIO runs, with their own arguments. Each
+     * returns the result of the call, or the negated @c errno value, or nothing when CAPIO does
+     * not take the call and the kernel must run it: see libcapio_run(). They return nothing while
+     * the process is not a client.
+     *
+     * The threads of the process share one CAPIO client, as they share their descriptors: one call
+     * at a time talks to the server.
+     * @{
+     */
+    Result (*openat)(int dirfd, const char *path, int flags, mode_t mode);
+    Result (*close)(int fd);
+    Result (*close_range)(unsigned first, unsigned last, unsigned flags);
+    Result (*dup)(int fd);
+    Result (*dup3)(int fd, int fd2, int flags);
+    Result (*fcntl)(int fd, int cmd, long arg);
+    Result (*ioctl)(int fd, unsigned long request, long arg);
+    Result (*lseek)(int fd, off_t offset, int whence);
+
+    Result (*read)(int fd, void *buffer, size_t count);
+    Result (*pread)(int fd, size_t count, off_t offset);
+    Result (*readv)(int fd, const iovec *vectors, int count);
+    Result (*preadv)(int fd, const iovec *vectors, int count, off_t offset);
+    Result (*write)(int fd, const void *buffer, size_t count);
+    Result (*writev)(int fd, const iovec *vectors, int count);
+    Result (*sync_file_range)(int fd);
+    Result (*copy_file_range)(int in, loff_t *in_offset, int out, loff_t *out_offset, size_t count,
+                              unsigned flags);
+    Result (*sendfile)(int out, int in, const loff_t *offset, size_t count);
+    Result (*splice)(int in, const loff_t *in_offset, int out, size_t count);
+
+    Result (*fstatat)(int dirfd, const char *path, struct stat *info, int flags);
+    Result (*fstat)(int fd, struct stat *info);
+    Result (*statx)(int dirfd, const char *path, int flags, unsigned mask, struct statx *info);
+    Result (*fstatfs)(int fd, struct statfs *info);
+    Result (*faccessat)(int dirfd, const char *path, mode_t mode);
+    Result (*fchmodat)(int dirfd, const char *path, mode_t mode);
+    Result (*fchmod)(int fd, mode_t mode);
+    Result (*fchownat)(int dirfd, const char *path, uid_t uid, gid_t gid, int flags);
+    Result (*fchown)(int fd, uid_t uid, gid_t gid);
+    Result (*getxattr)(const char *path, bool follow_symlinks);
+    Result (*fgetxattr)(int fd, const char *name);
+    Result (*flistxattr)(int fd);
+
+    Result (*mkdirat)(int dirfd, const char *path, mode_t mode);
+    Result (*unlinkat)(int dirfd, const char *path, int flags);
+    Result (*renameat2)(int from_dir, const char *from, int to_dir, const char *to, unsigned flags);
+    Result (*getdents64)(int fd, linux_dirent64 *buffer, size_t size);
+    Result (*chdir)(const char *path);
+    Result (*fchdir)(int fd);
+    Result (*getcwd)(char *buffer, size_t size);
+
+    Result (*umask)(mode_t mask);
+    Result (*execve)();
+    /// @}
 
     /// @brief The resolved CAPIO directory
     const std::filesystem::path &(*capio_dir)();
@@ -52,6 +118,6 @@ struct CapioClient {
 constexpr char PYCAPIO_CLIENT_SYMBOL[] = "pycapio_client";
 
 /// @brief Type of that function
-using CapioClientGetter = const CapioClient *(*)();
+using CapioClientGetter = const CapioClient *(*) ();
 
 #endif // PYCAPIO_CAPIO_CLIENT_HPP

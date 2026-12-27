@@ -3,18 +3,17 @@
  * @brief The Linux names that the client of CAPIO uses, on macOS.
  *
  * CAPIO's posix component is written against the system calls of Linux. PyCAPIO compiles its
- * classes as they are, and hands every call to one function: on macOS that function is
- * linux_syscall(), which does with the calls of macOS what Linux does. The headers in
+ * classes as they are, and they hand what they leave to the kernel to syscall_no_intercept: on
+ * macOS that is linux_syscall(), which does with the calls of macOS what Linux does. The headers in
  * interface/macos stand in for those that macOS lacks, and for <sys/syscall.h>, whose numbers have
- * another meaning there. Every file is compiled with this header included first.
+ * another meaning there. Every file is compiled with this header included first: the module too,
+ * for the types of Linux that CapioClient takes, but it makes no Linux system call.
  *
- * This layer is a workaround, to be removed. PyCAPIO already runs CAPIO's handlers: it needs the
- * Linux calls only because it reaches the handlers through Linux system call numbers, because it
- * falls back to syscall_no_intercept for the calls that CAPIO does not take, and because the
- * handlers themselves call syscall_no_intercept for what they leave to the kernel. The first two
- * are PyCAPIO's to change (High-Performance-IO/PyCAPIO#16); the last needs the handlers to call
- * the kernel through a platform layer (High-Performance-IO/capio#472). After both, this header,
- * linux_syscall() and the headers in interface/macos go away.
+ * This layer is a workaround, to be removed. PyCAPIO calls CAPIO's handlers directly, and libc
+ * when they do not take a call (High-Performance-IO/PyCAPIO#16): what is left is for the handlers,
+ * which call syscall_no_intercept themselves. Once they call the kernel through a platform layer
+ * (High-Performance-IO/capio#472), this header, linux_syscall() and the headers in interface/macos
+ * go away.
  */
 #ifndef PYCAPIO_INTERFACE_MACOS_HPP
 #define PYCAPIO_INTERFACE_MACOS_HPP
@@ -31,48 +30,30 @@
 
 #include "common/platform.hpp"
 
-// The numbers that Linux uses on arm64: only the calls that linux_syscall() implements, and those
-// that CAPIO compares with
-#define SYS_getxattr 8
-#define SYS_lgetxattr 9
-#define SYS_fgetxattr 10
-#define SYS_flistxattr 13
+// The numbers that Linux uses on arm64: only the calls that CAPIO's handlers make, which
+// linux_syscall() implements, and those that CAPIO compares with
 #define SYS_getcwd 17
 #define SYS_dup 23
 #define SYS_dup3 24
 #define SYS_fcntl 25
-#define SYS_ioctl 29
 #define SYS_mkdirat 34
 #define SYS_unlinkat 35
 #define SYS_statfs 43
-#define SYS_fstatfs 44
 #define SYS_ftruncate 46
 #define SYS_faccessat 48
 #define SYS_chdir 49
 #define SYS_fchdir 50
-#define SYS_fchmod 52
-#define SYS_fchmodat 53
-#define SYS_fchownat 54
-#define SYS_fchown 55
 #define SYS_openat 56
 #define SYS_close 57
-#define SYS_getdents64 61
 #define SYS_lseek 62
 #define SYS_read 63
 #define SYS_write 64
-#define SYS_readv 65
-#define SYS_writev 66
 #define SYS_pread64 67
 #define SYS_pwrite64 68
-#define SYS_preadv 69
-#define SYS_sendfile 71
-#define SYS_splice 76
 #define SYS_readlinkat 78
 #define SYS_newfstatat 79
 #define SYS_fstat 80
-#define SYS_fsync 82
 #define SYS_fdatasync 83
-#define SYS_sync_file_range 84
 #define SYS_exit 93
 #define SYS_exit_group 94
 #define SYS_umask 166
@@ -80,10 +61,8 @@
 #define SYS_gettid 178
 #define SYS_munmap 215
 #define SYS_clone 220
-#define SYS_execve 221
 #define SYS_mmap 222
 #define SYS_renameat2 276
-#define SYS_copy_file_range 285
 #define SYS_statx 291
 #define SYS_close_range 436
 

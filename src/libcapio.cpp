@@ -22,11 +22,8 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-#include <libsyscall_intercept_hook_point.h>
 
 #include "common/platform.hpp"
 
@@ -428,14 +425,7 @@ void libcapio_fork_child() {
 // System calls
 // -----------------------------------------------------------------------------
 
-// To be replaced: see client_syscall() and High-Performance-IO/PyCAPIO#16
-long libcapio_syscall(const long number, const long arg0, const long arg1, const long arg2,
-                      const long arg3, const long arg4, const long arg5) {
-    if (initialized) {
-        return client.load()->syscall(number, arg0, arg1, arg2, arg3, arg4, arg5);
-    }
-    return syscall_no_intercept(number, arg0, arg1, arg2, arg3, arg4, arg5);
-}
+const CapioClient *libcapio_client() { return initialized ? client.load() : nullptr; }
 
 bool libcapio_is_capio_path(const std::filesystem::path &path, const int dirfd) {
     return initialized && client.load()->capio_path(path, dirfd).has_value();
@@ -461,8 +451,10 @@ std::string libcapio_resolve(const std::filesystem::path &path, const int dirfd)
 int libcapio_open(const std::filesystem::path &path, const int flags, const mode_t mode,
                   const int dirfd) {
     const std::string resolved = libcapio_resolve(path, dirfd);
+    const char *name           = resolved.c_str();
     const long fd =
-        libcapio_syscall(SYS_openat, dirfd, reinterpret_cast<long>(resolved.c_str()), flags, mode);
+        libcapio_run([&](const CapioClient &c) { return c.openat(dirfd, name, flags, mode); },
+                     [&] { return ::openat(dirfd, name, flags, mode); });
     if (fd >= 0 && (flags & O_APPEND) != 0 && libcapio_is_capio_fd(static_cast<int>(fd))) {
         // CAPIO moves the offset with an lseek that it expects to intercept
         libcapio_lseek(static_cast<int>(fd), 0, SEEK_END);
@@ -471,29 +463,55 @@ int libcapio_open(const std::filesystem::path &path, const int flags, const mode
 }
 
 long libcapio_read(const int fd, char *buf, const size_t size) {
-    return libcapio_syscall(SYS_read, fd, reinterpret_cast<long>(buf), static_cast<long>(size));
+    return libcapio_run([&](const CapioClient &c) { return c.read(fd, buf, size); },
+                        [&] { return ::read(fd, buf, size); });
 }
 
 long libcapio_write(const int fd, const char *buf, const size_t size) {
-    return libcapio_syscall(SYS_write, fd, reinterpret_cast<long>(buf), static_cast<long>(size));
+    return libcapio_run([&](const CapioClient &c) { return c.write(fd, buf, size); },
+                        [&] { return ::write(fd, buf, size); });
 }
 
-long libcapio_close(const int fd) { return libcapio_syscall(SYS_close, fd); }
+long libcapio_close(const int fd) {
+    return libcapio_run([&](const CapioClient &c) { return c.close(fd); },
+                        [&] { return ::close(fd); });
+}
 
 long libcapio_getdents(const int fd, char *buf, const size_t size) {
-    return libcapio_syscall(SYS_getdents64, fd, reinterpret_cast<long>(buf),
-                            static_cast<long>(size));
+    return libcapio_run(
+        [&](const CapioClient &c) {
+            return c.getdents64(fd, reinterpret_cast<linux_dirent64 *>(buf), size);
+        },
+        [&] { return Platform::getdents64(fd, buf, size); });
 }
 
 long libcapio_lseek(const int fd, const long offset, const int whence) {
-    return libcapio_syscall(SYS_lseek, fd, offset, whence);
+    return libcapio_run([&](const CapioClient &c) { return c.lseek(fd, offset, whence); },
+                        [&] { return ::lseek(fd, offset, whence); });
+}
+
+long libcapio_fcntl(const int fd, const int cmd, const long arg) {
+    return libcapio_run([&](const CapioClient &c) { return c.fcntl(fd, cmd, arg); },
+                        [&] { return ::fcntl(fd, cmd, arg); });
+}
+
+long libcapio_getcwd(char *buf, const size_t size) {
+    return libcapio_run([&](const CapioClient &c) { return c.getcwd(buf, size); },
+                        [&] {
+                            // As the system call: the length of the path with its terminator
+                            return ::getcwd(buf, size) == nullptr
+                                       ? -1L
+                                       : static_cast<long>(std::strlen(buf)) + 1;
+                        });
 }
 
 long libcapio_stat(const std::filesystem::path &path, struct stat *statbuf, const int flags,
                    const int dirfd) {
     const std::string resolved = libcapio_resolve(path, dirfd);
-    return libcapio_syscall(SYS_newfstatat, dirfd, reinterpret_cast<long>(resolved.c_str()),
-                            reinterpret_cast<long>(statbuf), flags);
+    const char *name           = resolved.c_str();
+    return libcapio_run(
+        [&](const CapioClient &c) { return c.fstatat(dirfd, name, statbuf, flags); },
+        [&] { return ::fstatat(dirfd, name, statbuf, flags); });
 }
 
 void libcapio_flush() {
@@ -507,5 +525,5 @@ long libcapio_fsync(const int fd) {
         libcapio_flush(); // no more than that: there is no disk
         return 0;
     }
-    return libcapio_syscall(SYS_fsync, fd);
+    return ::fsync(fd) == -1 ? -errno : 0; // CAPIO has no handler of fsync
 }
