@@ -13,7 +13,8 @@ the rules of the code of CAPIO that PyCAPIO compiles.
 - In the native module, `libcapio.cpp` starts and stops the client and the server and has the
   `libcapio_*` functions, `PosixBindings.cpp` the `pycapio_*` bindings of the system calls,
   `pycapio.cpp` the module, `client/CapioClient.cpp` the CAPIO client of the process, and
-  `Platform.cpp` what differs between Linux and macOS.
+  `Platform.cpp` what differs between Linux and macOS in PyCAPIO's own code: the server, the fields
+  of `os` that only one system has, and the calls of Linux that CAPIO's `Kernel` does not have.
 - The package is built by scikit-build-core with CMake, which fetches CAPIO and pybind11.
   CAPIO is pinned to a commit by `CAPIO_RELEASE_TAG` in `CMakeLists.txt`, and only there:
   `pyproject.toml` passes no tag, which would override it. The commit must exist on the CAPIO
@@ -32,24 +33,31 @@ the rules of the code of CAPIO that PyCAPIO compiles.
 
 ## Calls through CAPIO
 
-- **PyCAPIO calls CAPIO's handlers directly, with no layer in between.** A call goes through
-  `libcapio_run(handler, kernel)` (`include/CapioClient.hpp`): `handler` calls the class of CAPIO
-  (`CapioRead::read`, `CapioOpen::openAt`, ...) with the arguments that CAPIO's syscall adapter would
-  give it, and `kernel` makes the same call with libc when the handler returns `CAPIO_TO_KERNEL`.
+- **Only the `libcapio_*` functions of `include/libcapio.hpp` call CAPIO's handlers, directly.**
+  There is one for each system call, with the arguments of its namesake in libc: it calls the class
+  of CAPIO (`CapioRead::read`, `CapioOpen::openAt`, ...) with the arguments that CAPIO's syscall
+  adapter would give it, and, when the handler returns `CAPIO_TO_KERNEL`, makes the call itself.
   No table of function pointers, no system call numbers and no dispatch class stands between them:
   an agent does not add one.
-- `kernel` returns what libc returns, -1 with `errno` on error; `libcapio_run` returns the negated
-  `errno`, as CAPIO does. A call that only Linux has (`statx`, `renameat2`, `close_range`,
-  `getdents64`, ...) goes to the member of `Platform` of that name, which has the same convention.
-- PyCAPIO's own code makes no Linux system call: no `SYS_*` number, and no `syscall_no_intercept`.
-  The only use of libc's `syscall()` is in `Platform`, for calls that glibc 2.28, which the wheels
+- A `libcapio_*` function holds the rules that PyCAPIO adds to its call because it intercepts
+  nothing: the resolution of a path of CAPIO (`libcapio_resolve()`, as CAPIO finds the current
+  directory and the path of a directory descriptor with system calls that it expects to
+  intercept), the offset of `O_APPEND`, `EXDEV` for a rename across the files in memory, and so on.
+  A rule goes there, never in a caller.
+- `run(handler, kernel)` in `libcapio.cpp` runs a call: `kernel` makes it with the member of
+  CAPIO's `Kernel` of that call when there is one, otherwise with libc, or with the member of
+  `Platform` for a call of Linux, through `libc()`, which turns -1 and `errno` into the negated
+  `errno` that `Kernel` returns. Each `libcapio_*` function returns the result or the negated
+  `errno`.
+- The bindings (`PosixBindings.cpp`) and the classes of the module (`IOWrapper`,
+  `ScandirIteratorWrapper`, `OsPath`) call only `libcapio_*`, and keep what is Python's: the GIL,
+  released around a call that may wait for the server or another process, the buffers, the objects
+  of `os`, and the `OSError`, with the path as the caller gave it. They include no header of CAPIO.
+- PyCAPIO's own code makes no Linux system call by its number, and no `syscall_no_intercept`. The
+  only use of libc's `syscall()` is in `Platform::getdents64`, which glibc 2.28, which the wheels
   are built with, does not wrap.
 - `capio_client::enter()` does what CAPIO's hook does around a call: it makes the client of the
   process the one of the thread, settles a forked child, and holds the lock that the threads share.
-  A binding releases the GIL around a call that may wait for the server or another process.
-- A path of CAPIO is resolved with `libcapio_resolve()` before it is given to a handler: CAPIO finds
-  the current directory and the path of a directory descriptor with system calls that it expects to
-  intercept.
 
 ## macOS
 

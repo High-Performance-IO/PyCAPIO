@@ -4,6 +4,7 @@
  */
 #include "CapioClient.hpp"
 
+#include <climits>
 #include <cstdlib>
 #include <memory>
 
@@ -15,11 +16,10 @@
 
 #include "handlers/capio_process.hpp"
 #include "utils/client_requests.hpp"
+#include "utils/kernel.hpp"
 #include "utils/path_resolver.hpp"
 #include "utils/process_state.hpp"
 #include "utils/thread_context.hpp"
-
-#include "Platform.hpp"
 
 namespace {
 
@@ -121,12 +121,15 @@ std::optional<std::string> capio_client::capio_path(const std::filesystem::path 
     std::filesystem::path absolute = path;
     if (path.is_relative()) {
         if (dirfd != AT_FDCWD) {
-            const auto directory = fd_table->findPath(dirfd);
-            const auto known     = directory ? directory : Platform::descriptor_path(dirfd);
-            if (!known) {
+            // As CAPIO's PathResolver does
+            char link[PATH_MAX + 1]{};
+            const auto known = fd_table->findPath(dirfd);
+            if (!known &&
+                Kernel::readlinkAt(AT_FDCWD, ("/proc/self/fd/" + std::to_string(dirfd)).c_str(),
+                                   link, PATH_MAX) < 0) {
                 return {};
             }
-            absolute = std::filesystem::path(*known) / path;
+            absolute = std::filesystem::path(known ? *known : link) / path;
         } else if (PathResolver::isCapioPath(process_state->currentDir())) {
             absolute = process_state->currentDir() / path;
         } else {

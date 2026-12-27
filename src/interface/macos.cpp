@@ -18,9 +18,8 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 
+#include "common/constants.hpp"
 #include "utils/kernel.hpp"
-
-#include "Platform.hpp"
 
 namespace {
 
@@ -54,7 +53,18 @@ long Kernel::openAt(const int dirfd, const char *path, const int flags, const mo
 long Kernel::close(const int fd) { return result(::close(fd)); }
 
 long Kernel::closeRange(const unsigned first, const unsigned last, const unsigned flags) {
-    return result(Platform::close_range(first, last, flags));
+    if (first > last) {
+        return -EINVAL;
+    }
+    const auto end = std::min<long>(last, getdtablesize() - 1L);
+    for (long fd = first; fd <= end; ++fd) {
+        if ((flags & CLOSE_RANGE_CLOEXEC) != 0) {
+            ::fcntl(static_cast<int>(fd), F_SETFD, FD_CLOEXEC);
+        } else {
+            ::close(static_cast<int>(fd));
+        }
+    }
+    return 0;
 }
 
 long Kernel::dup(const int fd) { return result(::dup(fd)); }
@@ -62,7 +72,16 @@ long Kernel::dup(const int fd) { return result(::dup(fd)); }
 long Kernel::dup2(const int fd, const int fd2) { return result(::dup2(fd, fd2)); }
 
 long Kernel::dup3(const int fd, const int fd2, const int flags) {
-    return result(Platform::dup3(fd, fd2, flags));
+    if (fd == fd2) {
+        return -EINVAL;
+    }
+    if (::dup2(fd, fd2) == -1) {
+        return -errno;
+    }
+    if ((flags & O_CLOEXEC) != 0) {
+        ::fcntl(fd2, F_SETFD, FD_CLOEXEC);
+    }
+    return fd2;
 }
 
 long Kernel::fcntl(const int fd, const int cmd, const long arg) {
@@ -106,9 +125,29 @@ long Kernel::fstatAt(const int dirfd, const char *path, struct stat *info, const
     return result(::fstatat(dirfd, path, info, flags & AT_SYMLINK_NOFOLLOW));
 }
 
-long Kernel::statx(const int dirfd, const char *path, const int flags, const unsigned mask,
-                   struct statx *info) {
-    return result(Platform::statx(dirfd, path, flags, mask, info));
+long Kernel::statx(const int dirfd, const char *path, const int flags, unsigned, struct statx *to) {
+    struct stat info{};
+    if (const long error = fstatAt(dirfd, path, &info, flags); error != 0) {
+        return error;
+    }
+    const auto time = [](const timespec &from) {
+        return statx_timestamp{from.tv_sec, static_cast<__u32>(from.tv_nsec), 0};
+    };
+    *to             = {};
+    to->stx_mask    = STATX_BASIC_STATS | STATX_BTIME;
+    to->stx_blksize = info.st_blksize;
+    to->stx_nlink   = info.st_nlink;
+    to->stx_uid     = info.st_uid;
+    to->stx_gid     = info.st_gid;
+    to->stx_mode    = info.st_mode;
+    to->stx_ino     = info.st_ino;
+    to->stx_size    = info.st_size;
+    to->stx_blocks  = info.st_blocks;
+    to->stx_atime   = time(info.st_atimespec);
+    to->stx_btime   = time(info.st_birthtimespec);
+    to->stx_ctime   = time(info.st_ctimespec);
+    to->stx_mtime   = time(info.st_mtimespec);
+    return 0;
 }
 
 long Kernel::statfs(const char *path, struct statfs *info) { return result(::statfs(path, info)); }
@@ -127,7 +166,15 @@ long Kernel::unlinkAt(const int dirfd, const char *path, const int flags) {
 
 long Kernel::renameAt2(const int olddirfd, const char *oldpath, const int newdirfd,
                        const char *newpath, const unsigned flags) {
-    return result(Platform::renameat2(olddirfd, oldpath, newdirfd, newpath, flags));
+    unsigned options = 0;
+    if ((flags & RENAME_NOREPLACE) != 0) {
+        options |= RENAME_EXCL;
+    }
+    if ((flags & RENAME_EXCHANGE) != 0) {
+        options |= RENAME_SWAP;
+    }
+    return result(options == 0 ? ::renameat(olddirfd, oldpath, newdirfd, newpath)
+                               : ::renameatx_np(olddirfd, oldpath, newdirfd, newpath, options));
 }
 
 long Kernel::readlinkAt(const int dirfd, const char *path, char *buffer, const size_t size) {
@@ -136,12 +183,12 @@ long Kernel::readlinkAt(const int dirfd, const char *path, char *buffer, const s
     if (std::sscanf(path, "/proc/self/fd/%d", &fd) != 1) {
         return result(::readlinkat(dirfd, path, buffer, size));
     }
-    const auto name = Platform::descriptor_path(fd);
-    if (!name) {
+    char name[MAXPATHLEN]{};
+    if (::fcntl(fd, F_GETPATH, name) == -1) {
         return -errno;
     }
-    const size_t length = std::min(name->size(), size);
-    std::memcpy(buffer, name->data(), length);
+    const size_t length = std::min(std::strlen(name), size);
+    std::memcpy(buffer, name, length);
     return static_cast<long>(length);
 }
 

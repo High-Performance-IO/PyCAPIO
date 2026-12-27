@@ -1,16 +1,10 @@
 #ifndef PYCAPIO_CAPIO_CLIENT_HPP
 #define PYCAPIO_CAPIO_CLIENT_HPP
 
-#include <cerrno>
 #include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
-
-#include "utils/common.hpp"
-#include "utils/types.hpp"
-
-#include "libcapio.hpp"
 
 /**
  * @brief The CAPIO client of the process.
@@ -18,7 +12,8 @@
  * CAPIO builds its client twice from the same sources, for files in the memory of the server and
  * for files on the file system. PyCAPIO does the same: the module is built once for each variant,
  * with the classes of CAPIO's posix component, and pycapio imports the one that @c CAPIO_VARIANT
- * names (see CMakeLists.txt). PyCAPIO calls the handlers of those classes itself.
+ * names (see CMakeLists.txt). The libcapio_* functions call the handlers of those classes, after
+ * enter().
  *
  * src/client/CapioClient.cpp implements it. The functions may be called from any thread.
  */
@@ -66,31 +61,5 @@ void fork_child();           ///< See libcapio_fork_child()
 std::unique_lock<std::mutex> enter();
 
 } // namespace capio_client
-
-/**
- * @brief Run a call through CAPIO, or through libc when CAPIO does not take it.
- *
- * What the hook of CAPIO's interception library does for an intercepted call: the handler of CAPIO
- * runs it or, when it returns @c CAPIO_TO_KERNEL, the kernel does.
- *
- * @param handler Calls one of CAPIO's handlers.
- * @param kernel Makes the same call with libc, or with Platform for a call that only Linux has:
- * it returns -1 and sets @c errno on error.
- * @return The result of the call, or the negated @c errno value on error.
- */
-template <typename Handler, typename Kernel>
-long libcapio_run(const Handler handler, const Kernel kernel) {
-    if (const auto lock = capio_client::enter()) {
-        try {
-            if (const CPResult_t result = handler()) {
-                return *result;
-            }
-        } catch (const CapioUnimplementedException &error) {
-            throw CapioUnsupportedError(error.what());
-        }
-    }
-    const long result = kernel();
-    return result == -1 ? -errno : result;
-}
 
 #endif // PYCAPIO_CAPIO_CLIENT_HPP

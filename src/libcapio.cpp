@@ -19,8 +19,11 @@
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -31,19 +34,72 @@
 #include "Platform.hpp"
 #include "PyCapioException.hpp"
 #include "handlers/capio_close.hpp"
+#include "handlers/capio_copy.hpp"
 #include "handlers/capio_descriptor.hpp"
 #include "handlers/capio_directory.hpp"
+#include "handlers/capio_metadata.hpp"
 #include "handlers/capio_open.hpp"
+#include "handlers/capio_process.hpp"
 #include "handlers/capio_read.hpp"
 #include "handlers/capio_seek.hpp"
 #include "handlers/capio_stat.hpp"
 #include "handlers/capio_write.hpp"
+#include "utils/common.hpp"
+#include "utils/kernel.hpp"
+#include "utils/types.hpp"
 
 namespace {
 
 /// The variant of this module, which pycapio imported for CAPIO_VARIANT
 constexpr const char *VARIANT =
     capio_client::in_memory ? PYCAPIO_MEMORY_VARIANT : PYCAPIO_FS_VARIANT;
+
+/// The result of a call of libc, as the kernel gives it: the negated errno on error
+long libc(const long value) { return value == -1 ? -errno : value; }
+
+/**
+ * Run a call through CAPIO, or through the kernel when CAPIO does not take it: what the hook of
+ * CAPIO's interception library does for an intercepted call.
+ *
+ * @param handler Calls the handler of CAPIO.
+ * @param kernel Makes the same call: with Kernel, or libc() of a call of libc or of Platform.
+ * @return The result of the call, or the negated errno value on error.
+ */
+template <typename Handler, typename Call> long run(const Handler handler, const Call kernel) {
+    if (const auto lock = capio_client::enter()) {
+        try {
+            if (const CPResult_t result = handler()) {
+                return *result;
+            }
+        } catch (const CapioUnimplementedException &error) {
+            throw CapioUnsupportedError(error.what());
+        }
+    }
+    return kernel();
+}
+
+/// The size of a shared memory object, or -1 if it does not exist
+off_t shm_size(const std::string &name) {
+    const int fd = shm_open(name.c_str(), O_RDONLY, 0);
+    if (fd == -1) {
+        return errno == ENOENT ? -1 : 0;
+    }
+    struct stat info{};
+    const int result = fstat(fd, &info);
+    close(fd);
+    return result == 0 ? info.st_size : 0;
+}
+
+/// Whether the shared memory object @p name exists
+bool shm_exists(const std::string &name) { return shm_size(name) >= 0; }
+
+/// Whether the shared memory object @p name exists and has its size
+bool shm_ready(const std::string &name) { return shm_size(name) > 0; }
+
+/// Whether a workflow has a server: its shared memory, unless a server that has ended left it
+bool server_exists(const std::string &workflow) {
+    return shm_exists(workflow) && !Platform::left_by_ended_process(workflow);
+}
 
 std::atomic<bool> initialized = false;
 pid_t capio_server_id         = -1; ///< PID of the server, if this process started it
@@ -237,7 +293,7 @@ void start_or_attach_server(const std::string &workflow, const std::string &app,
                             const int timeout_seconds) {
     const std::string requests = workflow + "_" + SHM_COMM_CHAN_NAME;
     const StartupSemaphore boot_lock(workflow);
-    if (boot_lock && !Platform::server_exists(workflow)) {
+    if (boot_lock && !server_exists(workflow)) {
         Platform::remove_stale_queue(requests);
         capio_server_id = spawn_server(exec_path, capio_cl_config);
         std::cout << log_preamble(app) << "Started CAPIO server with PID: " << capio_server_id
@@ -248,7 +304,7 @@ void start_or_attach_server(const std::string &workflow, const std::string &app,
     bool exited      = false;
     const bool ready = wait_until(std::chrono::seconds(timeout_seconds), [&] {
         exited = server_exited();
-        return exited || (Platform::server_exists(workflow) && Platform::shm_ready(requests));
+        return exited || (server_exists(workflow) && shm_ready(requests));
     });
     if (exited) {
         capio_server_id = -1;
@@ -365,7 +421,7 @@ void libcapio_teardown(const bool teardown_server) {
             const auto responses =
                 identity->workflow + "_" + SHM_COMM_CHAN_NAME_RESP + std::to_string(tid);
             wait_until(std::chrono::seconds(5),
-                       [&] { return !Platform::shm_exists(responses) || server_exited(); });
+                       [&] { return !shm_exists(responses) || server_exited(); });
         }
         capio_client::release(); // it unlinks its queues: not before the wait
         initialized = false;
@@ -441,12 +497,14 @@ std::string libcapio_resolve(const std::filesystem::path &path, const int dirfd)
                        : path.native();
 }
 
+// Descriptors
+
 int libcapio_open(const std::filesystem::path &path, const int flags, const mode_t mode,
                   const int dirfd) {
     const std::string resolved = libcapio_resolve(path, dirfd);
     const char *name           = resolved.c_str();
-    const long fd = libcapio_run([&] { return CapioOpen::openAt(dirfd, name, flags, mode); },
-                                 [&] { return ::openat(dirfd, name, flags, mode); });
+    const long fd              = run([&] { return CapioOpen::openAt(dirfd, name, flags, mode); },
+                                     [&] { return Kernel::openAt(dirfd, name, flags, mode); });
     if (fd >= 0 && (flags & O_APPEND) != 0 && libcapio_is_capio_fd(static_cast<int>(fd))) {
         // CAPIO moves the offset with an lseek that it expects to intercept
         libcapio_lseek(static_cast<int>(fd), 0, SEEK_END);
@@ -454,55 +512,74 @@ int libcapio_open(const std::filesystem::path &path, const int flags, const mode
     return static_cast<int>(fd);
 }
 
-long libcapio_read(const int fd, char *buf, const size_t size) {
-    return libcapio_run([&] { return CapioRead::read(fd, buf, static_cast<off64_t>(size)); },
-                        [&] { return ::read(fd, buf, size); });
-}
-
-long libcapio_write(const int fd, const char *buf, const size_t size) {
-    return libcapio_run([&] { return CapioWrite::write(fd, buf, static_cast<off64_t>(size)); },
-                        [&] { return ::write(fd, buf, size); });
-}
-
 long libcapio_close(const int fd) {
-    return libcapio_run([&] { return CapioClose::close(fd); }, [&] { return ::close(fd); });
+    return run([&] { return CapioClose::close(fd); }, [&] { return Kernel::close(fd); });
 }
 
-long libcapio_getdents(const int fd, char *buf, const size_t size) {
-    return libcapio_run(
-        [&] {
-            return CapioDirectory::getdents64(fd, reinterpret_cast<linux_dirent64 *>(buf),
-                                              static_cast<off64_t>(size));
-        },
-        [&] { return Platform::getdents64(fd, buf, size); });
+long libcapio_close_range(const unsigned first, const unsigned last, const unsigned flags) {
+    return run([&] { return CapioClose::closeRange(first, last, flags); },
+               [&] { return Kernel::closeRange(first, last, flags); });
 }
 
-long libcapio_lseek(const int fd, const long offset, const int whence) {
-    return libcapio_run([&] { return CapioSeek::lseek(fd, offset, whence); },
-                        [&] { return ::lseek(fd, offset, whence); });
+long libcapio_dup(const int fd) {
+    return run([&] { return CapioDescriptor::dup(fd); }, [&] { return Kernel::dup(fd); });
+}
+
+long libcapio_dup2(const int fd, const int fd2, const bool inheritable) {
+    if (fd == fd2) { // an error for dup3
+        const long result = libcapio_fcntl(fd, F_GETFD);
+        return result < 0 ? result : fd2;
+    }
+    const int flags = inheritable ? 0 : O_CLOEXEC;
+    return run([&] { return CapioDescriptor::dupOnto(fd, fd2, flags, true); },
+               [&] { return Kernel::dup3(fd, fd2, flags); });
 }
 
 long libcapio_fcntl(const int fd, const int cmd, const long arg) {
-    return libcapio_run([&] { return CapioDescriptor::fcntl(fd, cmd, arg); },
-                        [&] { return ::fcntl(fd, cmd, arg); });
+    return run([&] { return CapioDescriptor::fcntl(fd, cmd, arg); },
+               [&] { return Kernel::fcntl(fd, cmd, arg); });
 }
 
-long libcapio_getcwd(char *buf, const size_t size) {
-    return libcapio_run([&] { return CapioDirectory::getcwd(buf, size); },
-                        [&] {
-                            // As the system call: the length of the path with its terminator
-                            return ::getcwd(buf, size) == nullptr
-                                       ? -1L
-                                       : static_cast<long>(std::strlen(buf)) + 1;
-                        });
+long libcapio_ioctl(const int fd, const unsigned long request, const long arg) {
+    return run([&] { return CapioProcess::ioctl(fd, request, arg); },
+               [&] { return libc(::ioctl(fd, request, arg)); });
 }
 
-long libcapio_stat(const std::filesystem::path &path, struct stat *statbuf, const int flags,
-                   const int dirfd) {
-    const std::string resolved = libcapio_resolve(path, dirfd);
-    const char *name           = resolved.c_str();
-    return libcapio_run([&] { return CapioStat::fstatat(dirfd, name, statbuf, flags); },
-                        [&] { return ::fstatat(dirfd, name, statbuf, flags); });
+long libcapio_lseek(const int fd, const long offset, const int whence) {
+    return run([&] { return CapioSeek::lseek(fd, offset, whence); },
+               [&] { return Kernel::lseek(fd, offset, whence); });
+}
+
+// Data
+
+long libcapio_read(const int fd, char *buf, const size_t size) {
+    return run([&] { return CapioRead::read(fd, buf, static_cast<off64_t>(size)); },
+               [&] { return Kernel::read(fd, buf, size); });
+}
+
+long libcapio_pread(const int fd, char *buf, const size_t size, const long offset) {
+    return run([&] { return CapioRead::pread(fd, static_cast<off64_t>(size), offset); },
+               [&] { return Kernel::pread(fd, buf, size, offset); });
+}
+
+long libcapio_readv(const int fd, const iovec *vectors, const int count) {
+    return run([&] { return CapioRead::readv(fd, vectors, count); },
+               [&] { return libc(::readv(fd, vectors, count)); });
+}
+
+long libcapio_preadv(const int fd, const iovec *vectors, const int count, const long offset) {
+    return run([&] { return CapioRead::preadv(fd, vectors, count, offset); },
+               [&] { return libc(::preadv(fd, vectors, count, offset)); });
+}
+
+long libcapio_write(const int fd, const char *buf, const size_t size) {
+    return run([&] { return CapioWrite::write(fd, buf, static_cast<off64_t>(size)); },
+               [&] { return Kernel::write(fd, buf, size); });
+}
+
+long libcapio_writev(const int fd, const iovec *vectors, const int count) {
+    return run([&] { return CapioWrite::writev(fd, vectors, count); },
+               [&] { return libc(::writev(fd, vectors, count)); });
 }
 
 void libcapio_flush() {
@@ -516,5 +593,183 @@ long libcapio_fsync(const int fd) {
         libcapio_flush(); // no more than that: there is no disk
         return 0;
     }
-    return ::fsync(fd) == -1 ? -errno : 0; // CAPIO has no handler of fsync
+    return libc(::fsync(fd)); // CAPIO has no handler of fsync
+}
+
+long libcapio_sync_file_range(const int fd, const long offset, const long count,
+                              const unsigned flags) {
+    return run([&] { return CapioProcess::syncFileRange(fd); },
+               [&] { return libc(Platform::sync_file_range(fd, offset, count, flags)); });
+}
+
+long libcapio_copy_file_range(const int src, loff_t *src_offset, const int dst, loff_t *dst_offset,
+                              const size_t count) {
+    return run(
+        [&] { return CapioCopy::copyFileRange(src, src_offset, dst, dst_offset, count, 0); },
+        [&] { return libc(Platform::copy_file_range(src, src_offset, dst, dst_offset, count)); });
+}
+
+long libcapio_sendfile(const int out_fd, const int in_fd, loff_t *offset, const size_t count) {
+    return run([&] { return CapioCopy::sendfile(out_fd, in_fd, offset, count); },
+               [&] { return libc(Platform::sendfile(out_fd, in_fd, offset, count)); });
+}
+
+long libcapio_splice(const int src, loff_t *src_offset, const int dst, loff_t *dst_offset,
+                     const size_t count, const unsigned flags) {
+    return run(
+        [&] { return CapioCopy::splice(src, src_offset, dst, count); },
+        [&] { return libc(Platform::splice(src, src_offset, dst, dst_offset, count, flags)); });
+}
+
+// Metadata
+
+long libcapio_stat(const std::filesystem::path &path, struct stat *statbuf, const int flags,
+                   const int dirfd) {
+    const std::string resolved = libcapio_resolve(path, dirfd);
+    const char *name           = resolved.c_str();
+    return run([&] { return CapioStat::fstatat(dirfd, name, statbuf, flags); },
+               [&] { return Kernel::fstatAt(dirfd, name, statbuf, flags); });
+}
+
+long libcapio_fstat(const int fd, struct stat *statbuf) {
+    return run([&] { return CapioStat::fstat(fd, statbuf); },
+               [&] { return Kernel::fstat(fd, statbuf); });
+}
+
+long libcapio_statx(const std::filesystem::path &path, const int flags, const unsigned mask,
+                    struct statx *statxbuf, const int dirfd) {
+    const std::string resolved = libcapio_resolve(path, dirfd);
+    const char *name           = resolved.c_str();
+    return run(
+        [&] { return CapioStat::statx(dirfd, name, flags, static_cast<int>(mask), statxbuf); },
+        [&] { return Kernel::statx(dirfd, name, flags, mask, statxbuf); });
+}
+
+long libcapio_fstatfs(const int fd, struct statfs *statfsbuf) {
+    return run([&] { return CapioStat::fstatfs(fd, statfsbuf); },
+               [&] { return libc(::fstatfs(fd, statfsbuf)); });
+}
+
+long libcapio_access(const std::filesystem::path &path, const int mode, const int dirfd) {
+    const std::string resolved = libcapio_resolve(path, dirfd);
+    const char *name           = resolved.c_str();
+    return run([&] { return CapioStat::faccessat(dirfd, name, mode, 0); },
+               [&] { return Kernel::faccessAt(dirfd, name, mode); });
+}
+
+long libcapio_chmod(const std::filesystem::path &path, const mode_t mode, const int dirfd) {
+    const std::string resolved = libcapio_resolve(path, dirfd);
+    const char *name           = resolved.c_str();
+    return run([&] { return CapioMetadata::fchmodat(dirfd, name, mode); },
+               [&] { return libc(::fchmodat(dirfd, name, mode, 0)); });
+}
+
+long libcapio_fchmod(const int fd, const mode_t mode) {
+    return run([&] { return CapioMetadata::fchmod(fd, mode); },
+               [&] { return libc(::fchmod(fd, mode)); });
+}
+
+long libcapio_chown(const std::filesystem::path &path, const uid_t uid, const gid_t gid,
+                    const int flags, const int dirfd) {
+    const std::string resolved = libcapio_resolve(path, dirfd);
+    const char *name           = resolved.c_str();
+    return run([&] { return CapioMetadata::fchownat(dirfd, name, uid, gid, flags); },
+               [&] { return libc(::fchownat(dirfd, name, uid, gid, flags)); });
+}
+
+long libcapio_fchown(const int fd, const uid_t uid, const gid_t gid) {
+    return run([&] { return CapioMetadata::fchown(fd, uid, gid); },
+               [&] { return libc(::fchown(fd, uid, gid)); });
+}
+
+long libcapio_getxattr(const std::filesystem::path &path, const char *name, void *value,
+                       const size_t size, const bool follow_symlinks) {
+    const std::string resolved = libcapio_resolve(path);
+    const char *file           = resolved.c_str();
+    return run(
+        [&] {
+            return follow_symlinks ? CapioMetadata::getxattr(file) : CapioMetadata::lgetxattr(file);
+        },
+        [&] { return libc(Platform::getxattr(file, name, value, size, follow_symlinks)); });
+}
+
+long libcapio_fgetxattr(const int fd, const char *name, void *value, const size_t size) {
+    return run([&] { return CapioMetadata::fgetxattr(fd, name); },
+               [&] { return libc(Platform::fgetxattr(fd, name, value, size)); });
+}
+
+long libcapio_flistxattr(const int fd, char *names, const size_t size) {
+    return run([&] { return CapioMetadata::flistxattr(fd); },
+               [&] { return libc(Platform::flistxattr(fd, names, size)); });
+}
+
+// Directories
+
+long libcapio_mkdir(const std::filesystem::path &path, const mode_t mode, const int dirfd) {
+    const std::string resolved = libcapio_resolve(path, dirfd);
+    const char *name           = resolved.c_str();
+    return run([&] { return CapioDirectory::mkdirAt(dirfd, name, mode); },
+               [&] { return Kernel::mkdirAt(dirfd, name, mode); });
+}
+
+long libcapio_unlink(const std::filesystem::path &path, const int flags, const int dirfd) {
+    const std::string resolved = libcapio_resolve(path, dirfd);
+    // CAPIO ends the process that removes its root
+    if (libcapio_is_capio_path(path, dirfd) && resolved == libcapio_get_capio_dir()) {
+        return (flags & AT_REMOVEDIR) != 0 ? -EBUSY : -EISDIR;
+    }
+    const char *name = resolved.c_str();
+    return run([&] { return CapioDirectory::unlinkAt(dirfd, name, flags); },
+               [&] { return Kernel::unlinkAt(dirfd, name, flags); });
+}
+
+long libcapio_rename(const std::filesystem::path &src, const std::filesystem::path &dst,
+                     const unsigned flags, const int src_dirfd, const int dst_dirfd) {
+    // Files in the memory of the server are on another file system
+    if (libcapio_in_memory() &&
+        libcapio_is_capio_path(src, src_dirfd) != libcapio_is_capio_path(dst, dst_dirfd)) {
+        return -EXDEV;
+    }
+    const std::string from = libcapio_resolve(src, src_dirfd),
+                      to   = libcapio_resolve(dst, dst_dirfd);
+    return run(
+        [&] {
+            return CapioDirectory::renameAt2(src_dirfd, from.c_str(), dst_dirfd, to.c_str(), flags);
+        },
+        [&] { return Kernel::renameAt2(src_dirfd, from.c_str(), dst_dirfd, to.c_str(), flags); });
+}
+
+long libcapio_getdents(const int fd, char *buf, const size_t size) {
+    return run(
+        [&] {
+            return CapioDirectory::getdents64(fd, reinterpret_cast<linux_dirent64 *>(buf),
+                                              static_cast<off64_t>(size));
+        },
+        [&] { return libc(Platform::getdents64(fd, buf, size)); });
+}
+
+long libcapio_chdir(const std::filesystem::path &path) {
+    const std::string resolved = libcapio_resolve(path);
+    const char *name           = resolved.c_str();
+    return run([&] { return CapioDirectory::chdir(name); }, [&] { return Kernel::chdir(name); });
+}
+
+long libcapio_fchdir(const int fd) {
+    return run([&] { return CapioDirectory::fchdir(fd); }, [&] { return Kernel::fchdir(fd); });
+}
+
+long libcapio_getcwd(char *buf, const size_t size) {
+    return run([&] { return CapioDirectory::getcwd(buf, size); },
+               [&] { return Kernel::getcwd(buf, size); });
+}
+
+// Process
+
+long libcapio_umask(const mode_t mask) {
+    return run([&] { return CapioProcess::umask(mask); }, [&] { return Kernel::umask(mask); });
+}
+
+long libcapio_execve(const char *path, char *const argv[], char *const envp[]) {
+    return run([] { return CapioProcess::execve(); },
+               [&] { return libc(::execve(path, argv, envp)); });
 }

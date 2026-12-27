@@ -9,6 +9,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>
+
+struct statfs;
+struct statx;
 
 #include "common/constants.hpp"
 
@@ -153,9 +157,21 @@ std::string libcapio_fd_path(int fd);
 std::string libcapio_resolve(const std::filesystem::path &path, int dirfd = AT_FDCWD);
 
 /**
+ * @name System calls
+ *
+ * One function for each system call that PyCAPIO makes through CAPIO. Each one runs the handler of
+ * CAPIO, or the kernel when CAPIO does not take the call, as the hook of CAPIO's interception
+ * library does, with the rules that PyCAPIO adds because it intercepts nothing: a path of CAPIO is
+ * resolved first (see libcapio_resolve()). Each returns the result of its namesake in libc, or the
+ * negated @c errno value on error. A path is relative to @p dirfd, by default the current
+ * directory.
+ * @{
+ */
+
+/**
  * @brief Open a file.
  * @param path File path.
- * @param flags POSIX open flags (see @c FILE_MODES on the Python side).
+ * @param flags O_* flags.
  * @param mode Permission bits applied when the file is created.
  * @param dirfd Directory a relative @p path starts from.
  * @return A file descriptor, or the negated @c errno value on error.
@@ -163,55 +179,89 @@ std::string libcapio_resolve(const std::filesystem::path &path, int dirfd = AT_F
 int libcapio_open(const std::filesystem::path &path, int flags, mode_t mode = 0777,
                   int dirfd = AT_FDCWD);
 
-/**
- * @brief Read up to @p size bytes from a file descriptor.
- * @return The number of bytes read, @c 0 at EOF, or the negated @c errno value on error.
- */
-long libcapio_read(int fd, char *buf, size_t size);
-
-/**
- * @brief Write @p size bytes to a file descriptor.
- * @return The number of bytes written, or the negated @c errno value on error.
- */
-long libcapio_write(int fd, const char *buf, size_t size);
-
-/**
- * @brief Close a file descriptor.
- * @return @c 0 on success, or the negated @c errno value on error.
- */
+/// @brief Close a descriptor. @return 0, or the negated @c errno value.
 long libcapio_close(int fd);
 
-/**
- * @brief Read directory entries, as @c getdents64 returns them.
- * @param fd Open directory descriptor.
- * @param buf Destination of the @c linux_dirent64 records.
- * @param size Size of @p buf.
- * @return The bytes read, @c 0 at the end of the directory, or the negated @c errno value.
- */
-long libcapio_getdents(int fd, char *buf, size_t size);
+/// @brief Close the descriptors from @p first to @p last, both included, or make them
+/// close-on-exec with @c CLOSE_RANGE_CLOEXEC in @p flags. @return 0, or the negated @c errno value.
+long libcapio_close_range(unsigned first, unsigned last, unsigned flags);
+
+/// @brief Duplicate a descriptor. @return The new descriptor, or the negated @c errno value.
+long libcapio_dup(int fd);
 
 /**
- * @brief Reposition the offset of a file descriptor.
- * @param fd Open file descriptor.
- * @param offset Byte offset relative to @p whence.
- * @param whence Reference point (@c SEEK_SET, @c SEEK_CUR, @c SEEK_END, ...).
- * @return The resulting absolute offset, or the negated @c errno value on error.
+ * @brief Duplicate a descriptor onto another one, as @c os.dup2 does.
+ * @param fd Descriptor to duplicate.
+ * @param fd2 Descriptor to duplicate it onto: @p fd itself only checks that it is open.
+ * @param inheritable Whether @p fd2 stays open across an exec.
+ * @return @p fd2, or the negated @c errno value.
  */
-long libcapio_lseek(int fd, long offset, int whence);
+long libcapio_dup2(int fd, int fd2, bool inheritable);
 
-/**
- * @brief Operate on a file descriptor, with an integer argument.
- * @return What @c fcntl returns for @p cmd, or the negated @c errno value on error.
- */
+/// @brief Operate on a descriptor, with an integer argument.
+/// @return What @c fcntl returns for @p cmd, or the negated @c errno value.
 long libcapio_fcntl(int fd, int cmd, long arg = 0);
 
+/// @brief Control a device, with an integer argument.
+/// @return What @c ioctl returns for @p request, or the negated @c errno value.
+long libcapio_ioctl(int fd, unsigned long request, long arg = 0);
+
+/// @brief Move the offset of a descriptor. @return The new offset, or the negated @c errno value.
+long libcapio_lseek(int fd, long offset, int whence);
+
+/// @brief Read up to @p size bytes. @return The bytes read, @c 0 at the end of the file, or the
+/// negated @c errno value.
+long libcapio_read(int fd, char *buf, size_t size);
+
+/// @brief Read up to @p size bytes at @p offset, which the descriptor keeps.
+/// @return The bytes read, or the negated @c errno value.
+long libcapio_pread(int fd, char *buf, size_t size, long offset);
+
+/// @brief Read into @p count buffers. @return The bytes read, or the negated @c errno value.
+long libcapio_readv(int fd, const iovec *vectors, int count);
+
+/// @brief Read into @p count buffers at @p offset.
+/// @return The bytes read, or the negated @c errno value.
+long libcapio_preadv(int fd, const iovec *vectors, int count, long offset);
+
+/// @brief Write @p size bytes. @return The bytes written, or the negated @c errno value.
+long libcapio_write(int fd, const char *buf, size_t size);
+
+/// @brief Write @p count buffers. @return The bytes written, or the negated @c errno value.
+long libcapio_writev(int fd, const iovec *vectors, int count);
+
+/// @brief Send the server the data still in the write cache.
+void libcapio_flush();
+
+/// @brief Make what was written to a file durable. A CAPIO file in memory is sent to the server.
+/// @return @c 0, or the negated @c errno value.
+long libcapio_fsync(int fd);
+
+/// @brief Sync @p count bytes of a file from @p offset. @return @c 0, or the negated @c errno
+/// value.
+long libcapio_sync_file_range(int fd, long offset, long count, unsigned flags);
+
 /**
- * @brief The current directory, which may be a CAPIO one that the kernel does not know.
- * @param buf Destination of the path.
- * @param size Size of @p buf.
- * @return The length of the path with its terminator, or the negated @c errno value on error.
+ * @brief Copy bytes from a file to another.
+ * @param src Descriptor to copy from.
+ * @param src_offset Where to copy from, moved past the bytes copied, or @c nullptr for the offset
+ * of @p src.
+ * @param dst Descriptor to copy to.
+ * @param dst_offset Where to copy to, the same way.
+ * @param count Bytes to copy at most.
+ * @return The bytes copied, or the negated @c errno value.
  */
-long libcapio_getcwd(char *buf, size_t size);
+long libcapio_copy_file_range(int src, loff_t *src_offset, int dst, loff_t *dst_offset,
+                              size_t count);
+
+/// @brief Copy up to @p count bytes from @p in_fd, at @p offset or at its offset if it is
+/// @c nullptr, to @p out_fd. @return The bytes copied, or the negated @c errno value.
+long libcapio_sendfile(int out_fd, int in_fd, loff_t *offset, size_t count);
+
+/// @brief Move up to @p count bytes between descriptors, one of which is a pipe, as
+/// libcapio_copy_file_range() does. @return The bytes moved, or the negated @c errno value.
+long libcapio_splice(int src, loff_t *src_offset, int dst, loff_t *dst_offset, size_t count,
+                     unsigned flags);
 
 /**
  * @brief Retrieve the metadata of a path.
@@ -224,16 +274,116 @@ long libcapio_getcwd(char *buf, size_t size);
 long libcapio_stat(const std::filesystem::path &path, struct stat *statbuf, int flags = 0,
                    int dirfd = AT_FDCWD);
 
-/**
- * @brief Send the server the data still in the write cache.
- */
-void libcapio_flush();
+/// @brief The metadata of a descriptor. @return @c 0, or the negated @c errno value.
+long libcapio_fstat(int fd, struct stat *statbuf);
 
 /**
- * @brief Make what was written to a file durable. A CAPIO file in memory is sent to the server.
- * @return @c 0 on success, or the negated @c errno value on error.
+ * @brief The extended metadata of a path.
+ * @param path Path to look at.
+ * @param flags AT_* flags.
+ * @param mask STATX_* fields wanted.
+ * @param statxbuf Where the metadata goes.
+ * @param dirfd Directory a relative @p path starts from.
+ * @return @c 0, or the negated @c errno value.
  */
-long libcapio_fsync(int fd);
+long libcapio_statx(const std::filesystem::path &path, int flags, unsigned mask,
+                    struct statx *statxbuf, int dirfd = AT_FDCWD);
+
+/// @brief The metadata of the file system of a descriptor.
+/// @return @c 0, or the negated @c errno value.
+long libcapio_fstatfs(int fd, struct statfs *statfsbuf);
+
+/// @brief Whether a path can be accessed with @p mode (F_OK, or R_OK, W_OK and X_OK).
+/// @return @c 0 if it can, or the negated @c errno value.
+long libcapio_access(const std::filesystem::path &path, int mode, int dirfd = AT_FDCWD);
+
+/// @brief Change the permissions of a path. @return @c 0, or the negated @c errno value.
+long libcapio_chmod(const std::filesystem::path &path, mode_t mode, int dirfd = AT_FDCWD);
+
+/// @brief Change the permissions of a descriptor. @return @c 0, or the negated @c errno value.
+long libcapio_fchmod(int fd, mode_t mode);
+
+/// @brief Change the owner of a path: -1 leaves an owner as it is. @p flags is
+/// @c AT_SYMLINK_NOFOLLOW or 0. @return @c 0, or the negated @c errno value.
+long libcapio_chown(const std::filesystem::path &path, uid_t uid, gid_t gid, int flags = 0,
+                    int dirfd = AT_FDCWD);
+
+/// @brief Change the owner of a descriptor. @return @c 0, or the negated @c errno value.
+long libcapio_fchown(int fd, uid_t uid, gid_t gid);
+
+/// @brief The value of the extended attribute @p name of a path, in @p value of @p size bytes.
+/// @return Its length, or the negated @c errno value.
+long libcapio_getxattr(const std::filesystem::path &path, const char *name, void *value,
+                       size_t size, bool follow_symlinks = true);
+
+/// @brief The value of the extended attribute @p name of a descriptor.
+/// @return Its length, or the negated @c errno value.
+long libcapio_fgetxattr(int fd, const char *name, void *value, size_t size);
+
+/// @brief The names of the extended attributes of a descriptor, each terminated, in @p names.
+/// @return Their length, or the negated @c errno value.
+long libcapio_flistxattr(int fd, char *names, size_t size);
+
+/// @brief Create a directory. @return @c 0, or the negated @c errno value.
+long libcapio_mkdir(const std::filesystem::path &path, mode_t mode = 0777, int dirfd = AT_FDCWD);
+
+/**
+ * @brief Remove a file, or a directory with @c AT_REMOVEDIR in @p flags.
+ *
+ * The CAPIO directory itself is not removed: CAPIO would end the process.
+ *
+ * @return @c 0, or the negated @c errno value: @c EBUSY or @c EISDIR for the CAPIO directory.
+ */
+long libcapio_unlink(const std::filesystem::path &path, int flags = 0, int dirfd = AT_FDCWD);
+
+/**
+ * @brief Rename a file or a directory.
+ *
+ * In the memory variant the files of CAPIO are on another file system than the others.
+ *
+ * @param src Path to rename.
+ * @param dst Its new name.
+ * @param flags RENAME_* flags.
+ * @param src_dirfd Directory a relative @p src starts from.
+ * @param dst_dirfd Directory a relative @p dst starts from.
+ * @return @c 0, or the negated @c errno value: @c EXDEV across the files in memory.
+ */
+long libcapio_rename(const std::filesystem::path &src, const std::filesystem::path &dst,
+                     unsigned flags = 0, int src_dirfd = AT_FDCWD, int dst_dirfd = AT_FDCWD);
+
+/**
+ * @brief Read directory entries, as @c getdents64 returns them.
+ * @param fd Open directory descriptor.
+ * @param buf Destination of the @c linux_dirent64 records.
+ * @param size Size of @p buf.
+ * @return The bytes read, @c 0 at the end of the directory, or the negated @c errno value.
+ */
+long libcapio_getdents(int fd, char *buf, size_t size);
+
+/// @brief Change the current directory, which may be a CAPIO one that the kernel does not know.
+/// @return @c 0, or the negated @c errno value.
+long libcapio_chdir(const std::filesystem::path &path);
+
+/// @brief Change the current directory to the one of a descriptor.
+/// @return @c 0, or the negated @c errno value.
+long libcapio_fchdir(int fd);
+
+/**
+ * @brief The current directory, which may be a CAPIO one that the kernel does not know.
+ * @param buf Destination of the path.
+ * @param size Size of @p buf.
+ * @return The length of the path with its terminator, or the negated @c errno value on error.
+ */
+long libcapio_getcwd(char *buf, size_t size);
+
+/// @brief Set the umask. @return The previous one.
+long libcapio_umask(mode_t mask);
+
+/// @brief Replace the program: one that uses CAPIO too inherits the CAPIO descriptors.
+/// @return The negated @c errno value: it returns only if it fails.
+long libcapio_execve(const char *path, char *const argv[], char *const envp[]);
+
+/// @}
 
 /// @brief Before a fork that is followed by libcapio_fork_parent() in the parent.
 void libcapio_fork_prepare();

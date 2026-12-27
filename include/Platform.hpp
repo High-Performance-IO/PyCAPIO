@@ -3,7 +3,6 @@
 
 #include <cstddef>
 #include <map>
-#include <optional>
 #include <string>
 #include <variant>
 
@@ -12,31 +11,25 @@
 #include <sys/types.h>
 
 /**
- * @brief What PyCAPIO asks the operating system about the server and its shared memory.
+ * @brief What differs between Linux and macOS in PyCAPIO's own code.
  *
- * Linux answers through @c /dev/shm and @c /proc, which macOS does not have. The metadata of files
- * that only one of the two has is here too, and the calls of Linux that PyCAPIO makes when CAPIO
- * does not take them, which macOS does not have.
+ * The server: how a process is told from a later one, where the processes of a user share a file,
+ * and what a killed process leaves. The fields of the metadata of files that only one of the two
+ * has. And the calls of Linux that the libcapio_* functions make when CAPIO does not take them, and
+ * that CAPIO's Kernel does not have: macOS lacks them, or has them with other arguments. The calls
+ * that Kernel has are made through it, whose source file for macOS is src/interface/macos.cpp.
  */
 class Platform {
   public:
-    /// @brief Whether the shared memory object @p name exists.
-    /// @param name Name that CAPIO gives to the object.
-    static bool shm_exists(const std::string &name);
-
-    /// @brief Whether the shared memory object @p name exists and has its size.
-    /// @param name Name that CAPIO gives to the object.
-    static bool shm_ready(const std::string &name);
-
-    /// @brief Whether a workflow has a server.
+    /// @brief Whether the shared memory object @p name was left by a process that has ended.
     ///
-    /// On Linux a server that was killed counts, until its shared memory is removed. On macOS,
-    /// where a user cannot remove it, that server does not count: CAPIO replaces what it left.
-    /// @param workflow Name of the workflow.
-    static bool server_exists(const std::string &workflow);
+    /// Only on macOS, where a user cannot remove it: CAPIO writes the id of the process that made
+    /// it there, and replaces it. On Linux it counts until it is removed.
+    /// @param name Name that CAPIO gives to the object.
+    static bool left_by_ended_process(const std::string &name);
 
     /// @brief Remove the queue of the requests that a killed server left, so that it is not taken
-    /// for the one of the next server. Only on macOS: see server_exists().
+    /// for the one of the next server. Only on macOS: see left_by_ended_process().
     /// @param name Name that CAPIO gives to the queue.
     static void remove_stale_queue(const std::string &name);
 
@@ -59,10 +52,6 @@ class Platform {
     /// @param info Metadata of the file system.
     static long name_max(const struct statfs &info);
 
-    /// @brief The path of the file or directory of a descriptor, nothing if it has none.
-    /// @param fd Descriptor to ask about.
-    static std::optional<std::string> descriptor_path(int fd);
-
     /**
      * @name Calls of Linux
      *
@@ -70,15 +59,10 @@ class Platform {
      * libc, they return -1 and set @c errno on error.
      * @{
      */
-    static int close_range(unsigned first, unsigned last, unsigned flags);
-    static int dup3(int fd, int fd2, int flags);
-    static int statx(int dirfd, const char *path, int flags, unsigned mask, struct statx *info);
-    static int renameat2(int from_dir, const char *from, int to_dir, const char *to,
-                         unsigned flags);
     /// @brief Fills @p buffer with @c linux_dirent64 records.
     static long getdents64(int fd, char *buffer, size_t size);
     static long copy_file_range(int in, loff_t *in_offset, int out, loff_t *out_offset,
-                                size_t count, unsigned flags);
+                                size_t count);
     static long sendfile(int out, int in, loff_t *offset, size_t count);
     static long splice(int in, loff_t *in_offset, int out, loff_t *out_offset, size_t count,
                        unsigned flags);
