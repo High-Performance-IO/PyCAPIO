@@ -46,6 +46,9 @@ std::string real_path(const char *path) {
 
 } // namespace
 
+// Kernel is declared and documented in CAPIO (capio/posix/utils/kernel.hpp), which Doxygen does not
+// read here: its members are left out of PyCAPIO's documentation
+/// @cond
 long Kernel::openAt(const int dirfd, const char *path, const int flags, const mode_t mode) {
     return result(::openat(dirfd, real_path(path).c_str(), flags, mode));
 }
@@ -224,3 +227,4 @@ long Kernel::fork() { return result(::fork()); }
 long Kernel::umask(const mode_t mask) { return ::umask(mask); }
 
 long Kernel::exitGroup(const int status) { ::_exit(status); }
+/// @endcond
