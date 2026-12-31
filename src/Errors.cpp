@@ -1,8 +1,20 @@
-#include "PyCapioException.hpp"
+#include "Errors.hpp"
 
+#include <cstring>
 #include <iostream>
+#include <utility>
+
 #include <pybind11/pybind11.h>
 #include <pybind11/pytypes.h>
+
+CapioOsError::CapioOsError(const int code, std::string path)
+    : _code(code), _path(std::move(path)), _message(std::strerror(code)) {}
+
+int CapioOsError::code() const noexcept { return _code; }
+
+const std::string &CapioOsError::path() const noexcept { return _path; }
+
+const char *CapioOsError::what() const noexcept { return _message.c_str(); }
 
 std::string PyCapioException::capture_python_stack() {
     const pybind11::gil_scoped_acquire gil; // the native calls run without it

@@ -7,9 +7,14 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#include "libcapio.hpp"
+#pragma GCC visibility push(default)
+#include <libcapio.hpp>
+#pragma GCC visibility pop
+
+#include "Errors.hpp"
 
 namespace {
+
 long checked(const long result) {
     if (result < 0) {
         throw CapioOsError(static_cast<int>(-result));
@@ -18,12 +23,13 @@ long checked(const long result) {
 }
 
 bool starts_character(const char byte) { return (static_cast<unsigned char>(byte) & 0xC0) != 0x80; }
+
 } // namespace
 
 template <IOMode Mode>
 IOWrapper<Mode>::IOWrapper(const int fd, const uint64_t chunk_size)
     : _file_descriptor(fd), _chunk_size(std::max<uint64_t>(chunk_size, 1)),
-      _access_mode(static_cast<int>(checked(libcapio_fcntl(fd, F_GETFL))) & O_ACCMODE) {}
+      _access_mode(static_cast<int>(checked(CapioClient::fcntl(fd, F_GETFL))) & O_ACCMODE) {}
 
 template <IOMode Mode> IOWrapper<Mode>::~IOWrapper() {
     try {
@@ -41,7 +47,7 @@ template <IOMode Mode> void IOWrapper<Mode>::check_open() const {
 template <IOMode Mode> bool IOWrapper<Mode>::fill() {
     const size_t size = _buffer.size();
     _buffer.resize(size + _chunk_size);
-    const long bytes = libcapio_read(_file_descriptor, _buffer.data() + size, _chunk_size);
+    const long bytes = CapioClient::read(_file_descriptor, _buffer.data() + size, _chunk_size);
     _buffer.resize(size + std::max(bytes, 0L));
     return checked(bytes) > 0;
 }
@@ -82,7 +88,7 @@ template <IOMode Mode> std::string IOWrapper<Mode>::read(const int64_t size) {
         data.resize(size);
         while (length < data.size()) {
             const long bytes =
-                libcapio_read(_file_descriptor, data.data() + length, data.size() - length);
+                CapioClient::read(_file_descriptor, data.data() + length, data.size() - length);
             if (bytes <= 0) {
                 data.resize(length);
                 if (length == 0) {
@@ -141,7 +147,8 @@ template <IOMode Mode> std::vector<std::string> IOWrapper<Mode>::readlines() {
 
 template <IOMode Mode> void IOWrapper<Mode>::drop_buffer() {
     if (!_buffer.empty()) {
-        checked(libcapio_lseek(_file_descriptor, -static_cast<long>(_buffer.size()), SEEK_CUR));
+        checked(CapioClient::lseek(_file_descriptor, -static_cast<off_t>(_buffer.size()),
+                                   SEEK_CUR));
         _buffer.clear();
     }
 }
@@ -150,8 +157,8 @@ template <IOMode Mode> void IOWrapper<Mode>::write_all(const std::string &data) 
     drop_buffer();
     size_t written = 0;
     while (written < data.size()) {
-        const long bytes =
-            checked(libcapio_write(_file_descriptor, data.data() + written, data.size() - written));
+        const long bytes = checked(
+            CapioClient::write(_file_descriptor, data.data() + written, data.size() - written));
         if (bytes == 0) {
             throw CapioOsError(EIO);
         }
@@ -180,20 +187,20 @@ template <IOMode Mode> int64_t IOWrapper<Mode>::seek(const int64_t offset, const
     const std::lock_guard lock(_mutex);
     check_open();
     drop_buffer();
-    return checked(libcapio_lseek(_file_descriptor, offset, whence));
+    return checked(CapioClient::lseek(_file_descriptor, offset, whence));
 }
 
 template <IOMode Mode> int64_t IOWrapper<Mode>::tell() {
     const std::lock_guard lock(_mutex);
     check_open();
-    return checked(libcapio_lseek(_file_descriptor, 0, SEEK_CUR)) -
+    return checked(CapioClient::lseek(_file_descriptor, 0, SEEK_CUR)) -
            static_cast<int64_t>(_buffer.size());
 }
 
 template <IOMode Mode> void IOWrapper<Mode>::flush() {
     const std::lock_guard lock(_mutex);
     check_open();
-    libcapio_flush();
+    CapioClient::flush();
 }
 
 template <IOMode Mode> void IOWrapper<Mode>::close() {
@@ -201,7 +208,7 @@ template <IOMode Mode> void IOWrapper<Mode>::close() {
     if (!_closed) {
         _closed = true;
         _buffer.clear();
-        checked(libcapio_close(_file_descriptor));
+        checked(CapioClient::close(_file_descriptor));
     }
 }
 

@@ -7,13 +7,19 @@
 
 #include <sys/stat.h>
 
-#include "libcapio.hpp"
+#pragma GCC visibility push(default)
+#include <libcapio.hpp>
+#pragma GCC visibility pop
+
+#include "Errors.hpp"
+#include "common/platform.hpp"
 
 namespace {
+
 /// The metadata of @p path, nothing if it does not exist
 std::optional<struct stat> find(const std::filesystem::path &path) {
     struct stat info{};
-    const long result = libcapio_stat(path, &info);
+    const long result = CapioClient::stat(path.c_str(), &info);
     if (result == -ENOENT || result == -ENOTDIR) {
         return {};
     }
@@ -30,6 +36,7 @@ struct stat metadata(const std::filesystem::path &path) {
     }
     return *info;
 }
+
 } // namespace
 
 bool OsPath::exists(const std::filesystem::path &path) { return find(path).has_value(); }
@@ -56,7 +63,7 @@ std::string OsPath::abspath(const std::filesystem::path &path) {
     std::filesystem::path absolute = path;
     if (!path.is_absolute()) {
         std::string directory(PATH_MAX, '\0'); // may be a CAPIO one, which the kernel does not know
-        const long result = libcapio_getcwd(directory.data(), directory.size());
+        const long result = CapioClient::getcwd(directory.data(), directory.size());
         if (result < 0) {
             throw CapioOsError(static_cast<int>(-result));
         }
@@ -100,11 +107,11 @@ std::pair<std::string, std::string> OsPath::split(const std::filesystem::path &p
 std::string OsPath::normcase(const std::filesystem::path &p) { return p.string(); }
 
 std::string OsPath::realpath(const std::filesystem::path &path) {
-    if (libcapio_is_capio_path(path)) {
-        const std::filesystem::path resolved = libcapio_resolve(path);
+    if (const auto resolved = CapioClient::capioPath(path)) {
         // There are no symbolic links in memory
-        return libcapio_in_memory() ? resolved.string()
-                                    : std::filesystem::weakly_canonical(resolved).string();
+        return CapioClient::isMemoryVariant()
+                   ? *resolved
+                   : std::filesystem::weakly_canonical(*resolved).string();
     }
     try {
         return std::filesystem::canonical(path).string();

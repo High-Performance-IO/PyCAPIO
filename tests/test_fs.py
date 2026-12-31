@@ -44,11 +44,21 @@ def test_calls_that_the_kernel_runs(context):
         assert os.pread(fd, 3, 2) == b"234"
         buffer = bytearray(4)
         assert os.preadv(fd, [buffer], 6) == 4 and buffer == b"6789"
-        pycapio_sync_file_range(fd, 0, 10, 0)
-        copy = os.open(ROOT / "sent", os.O_CREAT | os.O_WRONLY)
-        assert os.sendfile(copy, fd, 0, 10) == 10
-        os.close(copy)
-        assert os.path.getsize(ROOT / "sent") == 10
+        if sys.platform == "darwin":
+            with pytest.raises(OSError) as error:
+                pycapio_sync_file_range(fd, 0, 10, 0)
+            assert error.value.errno == errno.ENOSYS
+            copy = os.open(ROOT / "sent", os.O_CREAT | os.O_WRONLY)
+            with pytest.raises(OSError) as error:
+                os.sendfile(copy, fd, 0, 10)
+            assert error.value.errno == errno.ENOSYS
+            os.close(copy)
+        else:
+            pycapio_sync_file_range(fd, 0, 10, 0)
+            copy = os.open(ROOT / "sent", os.O_CREAT | os.O_WRONLY)
+            assert os.sendfile(copy, fd, 0, 10) == 10
+            os.close(copy)
+            assert os.path.getsize(ROOT / "sent") == 10
         with pytest.raises(OSError) as error:
             pycapio_getxattr(path, "user.missing")
         assert error.value.errno in (errno.ENODATA, errno.ENOTSUP, getattr(errno, "ENOATTR", None))

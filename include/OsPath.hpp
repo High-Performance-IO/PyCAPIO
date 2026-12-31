@@ -1,4 +1,5 @@
-#pragma once
+#ifndef PYCAPIO_OS_PATH_HPP
+#define PYCAPIO_OS_PATH_HPP
 
 #include <cstdint>
 #include <filesystem>
@@ -91,3 +92,5 @@ class OsPath {
     static std::string join(const std::filesystem::path &path1, const std::filesystem::path &path2);
     /** @} */
 };
+
+#endif // PYCAPIO_OS_PATH_HPP

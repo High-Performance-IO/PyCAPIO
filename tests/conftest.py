@@ -12,7 +12,7 @@ if VARIANT == "fs":
     collect_ignore_glob = [name for name in os.listdir(os.path.dirname(__file__))
                            if name.startswith("test_") and name not in shared]
 
-# Exported by libcapio_init only when unset: clear them between tests, otherwise the workflow
+# Exported by CapioServer::start only when unset: clear them between tests, otherwise the workflow
 # and app names of a test leak into the following ones.
 _CAPIO_ENV_VARS = ("CAPIO_DIR", "CAPIO_WORKFLOW_NAME", "CAPIO_APP_NAME")
 
@@ -48,7 +48,7 @@ def force_cleanup():
 
     for var in _CAPIO_ENV_VARS:
         os.environ.pop(var, None)
-        os.unsetenv(var)  # libcapio_init sets them without os.environ, which does not know them
+        os.unsetenv(var)  # CapioServer::start sets them without os.environ, which does not know them
 
 
 @pytest.fixture

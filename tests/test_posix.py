@@ -3,6 +3,7 @@ import errno
 import fcntl
 import os
 import stat
+import sys
 import tempfile
 import threading
 
@@ -132,7 +133,12 @@ def test_descriptors(file):
         pycapio_close(copy)
     copy = pycapio_fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 100)
     assert copy >= 100
-    pycapio_close_range(copy, copy)
+    if sys.platform == "darwin":
+        with fails_with(errno.ENOSYS):
+            pycapio_close_range(copy, copy)
+        pycapio_close(copy)
+    else:
+        pycapio_close_range(copy, copy)
     assert not pycapio_is_capio_fd(copy)
 
 
@@ -268,5 +274,5 @@ def test_reinit(capio):
     pycapio_init(CAPIO_DIR=capio, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     pycapio_close(pycapio_open(f"{capio}/again.dat", CREATE))
     pycapio_teardown()
-    with pytest.raises(PyCAPIOException, match="cannot change"):
+    with pytest.raises(PyCAPIOException, match="already initialized"):
         pycapio_init(CAPIO_DIR=capio, CAPIO_WORKFLOW_NAME="another", CAPIO_APP_NAME=APP)
