@@ -19,7 +19,6 @@
 #pragma GCC visibility pop
 
 #include "Errors.hpp"
-#include "OsSystem.hpp"
 #include "ScandirIteratorWrapper.hpp"
 #include "common/platform.hpp"
 
