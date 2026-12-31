@@ -56,9 +56,9 @@ struct StatxInfo {
 /**
  * @brief Operating-system differences kept in PyCAPIO's Python bindings.
  *
- * Implemented separately in @c src/os/linux.cpp and @c src/os/macos.cpp so no caller needs
- * platform conditionals. Handles OS-specific @c struct stat / @c struct statfs / @c struct statx
- * layouts and provides portable fallbacks for Linux-only calls when @c CapioClient returns
+ * Implemented separately in @c src/platform/linux.cpp and @c src/platform/macos.cpp so no caller
+ * needs platform conditionals. Handles OS-specific @c struct stat / @c struct statfs / @c struct
+ * statx layouts and provides portable fallbacks for Linux-only calls when @c CapioClient returns
  * @c -ENOSYS on macOS.
  */
 class OsSystem {

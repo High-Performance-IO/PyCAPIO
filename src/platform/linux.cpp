@@ -3,7 +3,9 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 
+#pragma GCC visibility push(default)
 #include <libcapio.hpp>
+#pragma GCC visibility pop
 
 static_assert(OsSystem::STATX_DEFAULT_MASK == (STATX_BASIC_STATS | STATX_BTIME));
 

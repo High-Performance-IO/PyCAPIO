@@ -7,7 +7,9 @@
 
 #include <sys/stat.h>
 
+#pragma GCC visibility push(default)
 #include <libcapio.hpp>
+#pragma GCC visibility pop
 
 #include "Errors.hpp"
 #include "OsSystem.hpp"

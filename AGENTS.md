@@ -14,8 +14,8 @@ the rules of the code of CAPIO that PyCAPIO compiles.
   `pycapio_teardown`), path/descriptor queries, and class bindings, `PosixBindings.cpp` the
   `pycapio_*` bindings of the system calls, `Errors.cpp` `CapioOsError` and `PyCapioException`,
   `IOWrapper.cpp`, `ScandirIteratorWrapper.cpp` and `OsPath.cpp` the Python helper classes, and
-  `os/linux.cpp` / `os/macos.cpp` (`OsSystem`) what differs between Linux and macOS in PyCAPIO's
-  own bindings.
+  `platform/linux.cpp` / `platform/macos.cpp` (`OsSystem`) what differs between Linux and macOS in
+  PyCAPIO's own bindings.
 - The package is built by scikit-build-core with CMake, which fetches CAPIO and pybind11.
   CAPIO is pinned to a commit by `CAPIO_RELEASE_TAG` in `CMakeLists.txt`, and only there:
   `pyproject.toml` passes no tag, which would override it. The commit must exist on the CAPIO
@@ -53,8 +53,8 @@ the rules of the code of CAPIO that PyCAPIO compiles.
 - CAPIO's `libcapio` and `common/platform.hpp` provide the macOS support for CAPIO itself.
 - What differs between Linux and macOS in PyCAPIO's own bindings (`struct stat` / `struct statfs` /
   `struct statx` fields, and portable fallbacks when `CapioClient` returns `-ENOSYS` for Linux-only
-  calls on macOS) lives in `OsSystem`, with one source file per system (`src/os/linux.cpp` and
-  `src/os/macos.cpp`) selected by CMake: other code has no `#ifdef __APPLE__`.
+  calls on macOS) lives in `OsSystem`, with one source file per system (`src/platform/linux.cpp`
+  and `src/platform/macos.cpp`) selected by CMake: other code has no `#ifdef __APPLE__`.
 
 ## Comments and documentation
 

@@ -10,7 +10,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#pragma GCC visibility push(default)
 #include <libcapio.hpp>
+#pragma GCC visibility pop
 
 #include "common/constants.hpp"
 #include "common/platform.hpp"

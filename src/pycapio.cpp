@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -11,8 +13,11 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
+#include <sys/wait.h>
 
+#pragma GCC visibility push(default)
 #include <libcapio.hpp>
+#pragma GCC visibility pop
 
 #include "Errors.hpp"
 #include "IOWrapper.hpp"
@@ -20,6 +25,7 @@
 #include "PosixBindings.hpp"
 #include "ScandirIteratorWrapper.hpp"
 #include "common/constants.hpp"
+#include "common/platform.hpp"
 
 namespace py11 = pybind11;
 using namespace pybind11::literals;
@@ -65,7 +71,21 @@ int init_capio(const std::filesystem::path &capio_dir, const std::string &app_na
     }
 }
 
-void teardown_capio(const bool teardown_server) { CapioServer::stop(teardown_server); }
+void teardown_capio(const bool teardown_server) {
+    const pid_t server = teardown_server ? CapioServer::serverPid() : -1;
+    CapioServer::stop(teardown_server);
+    if (server > 0 && CapioServer::serverPid() == -1 && Platform::processStartTime(server).empty()) {
+        // The server's main thread has ended; wait for its remaining threads so waitpid reaps it
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const pid_t reaped = ::waitpid(server, nullptr, WNOHANG);
+            if (reaped == server || (reaped < 0 && errno == ECHILD)) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+}
 
 std::filesystem::path get_capio_dir() {
     if (!CapioClient::isConnected()) {

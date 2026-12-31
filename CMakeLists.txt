@@ -68,9 +68,9 @@ install(
 
 file(GLOB PYCAPIO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
 if (APPLE)
-    list(APPEND PYCAPIO_SOURCES "${CMAKE_SOURCE_DIR}/src/os/macos.cpp")
+    list(APPEND PYCAPIO_SOURCES "${CMAKE_SOURCE_DIR}/src/platform/macos.cpp")
 else ()
-    list(APPEND PYCAPIO_SOURCES "${CMAKE_SOURCE_DIR}/src/os/linux.cpp")
+    list(APPEND PYCAPIO_SOURCES "${CMAKE_SOURCE_DIR}/src/platform/linux.cpp")
 endif ()
 set_source_files_properties(${PYCAPIO_SOURCES} PROPERTIES COMPILE_OPTIONS
         "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic>")
