@@ -12,7 +12,7 @@
 #pragma GCC visibility pop
 
 #include "Errors.hpp"
-#include "OsSystem.hpp"
+#include "common/platform.hpp"
 
 namespace {
 
@@ -91,8 +91,8 @@ std::string OsPath::relpath(const std::filesystem::path &path, const std::filesy
 }
 
 double OsPath::getmtime(const std::filesystem::path &path) {
-    const auto times = OsSystem::stat_times(metadata(path));
-    return static_cast<double>(times.mtime.tv_sec) + 1e-9 * times.mtime.tv_nsec;
+    const auto info = metadata(path);
+    return static_cast<double>(info.st_mtim.tv_sec) + 1e-9 * info.st_mtim.tv_nsec;
 }
 
 bool OsPath::samefile(const std::filesystem::path &p1, const std::filesystem::path &p2) {

@@ -21,6 +21,7 @@
 #include "Errors.hpp"
 #include "OsSystem.hpp"
 #include "ScandirIteratorWrapper.hpp"
+#include "common/platform.hpp"
 
 namespace py = pybind11;
 using Path   = std::filesystem::path;
@@ -46,7 +47,6 @@ template <typename Call> long call(const Call call, const Path &path = {}) {
 }
 
 py::object make_stat(const struct stat &info) {
-    const auto times   = OsSystem::stat_times(info);
     const auto seconds = [](const timespec &time) {
         return static_cast<double>(time.tv_sec) + 1e-9 * static_cast<double>(time.tv_nsec);
     };
@@ -54,12 +54,12 @@ py::object make_stat(const struct stat &info) {
         return static_cast<long long>(time.tv_sec) * 1000000000LL + time.tv_nsec;
     };
     py::dict extra;
-    extra["st_atime"]    = seconds(times.atime);
-    extra["st_mtime"]    = seconds(times.mtime);
-    extra["st_ctime"]    = seconds(times.ctime);
-    extra["st_atime_ns"] = nanoseconds(times.atime);
-    extra["st_mtime_ns"] = nanoseconds(times.mtime);
-    extra["st_ctime_ns"] = nanoseconds(times.ctime);
+    extra["st_atime"]    = seconds(info.st_atim);
+    extra["st_mtime"]    = seconds(info.st_mtim);
+    extra["st_ctime"]    = seconds(info.st_ctim);
+    extra["st_atime_ns"] = nanoseconds(info.st_atim);
+    extra["st_mtime_ns"] = nanoseconds(info.st_mtim);
+    extra["st_ctime_ns"] = nanoseconds(info.st_ctim);
     extra["st_blksize"]  = info.st_blksize;
     extra["st_blocks"]   = info.st_blocks;
     extra["st_rdev"]     = info.st_rdev;
@@ -68,8 +68,8 @@ py::object make_stat(const struct stat &info) {
     }
     return py::module_::import("os").attr("stat_result")(
         py::make_tuple(info.st_mode, info.st_ino, info.st_dev, info.st_nlink, info.st_uid,
-                       info.st_gid, info.st_size, times.atime.tv_sec, times.mtime.tv_sec,
-                       times.ctime.tv_sec),
+                       info.st_gid, info.st_size, info.st_atim.tv_sec, info.st_mtim.tv_sec,
+                       info.st_ctim.tv_sec),
         extra);
 }
 
@@ -130,7 +130,7 @@ void register_descriptors(py::module_ &m) {
     m.def(
         "pycapio_close_range",
         [](const unsigned first, const unsigned last, const unsigned flags) {
-            call([&] { return OsSystem::close_range(first, last, flags); });
+            call([&] { return CapioClient::closeRange(first, last, flags); });
         },
         "Close the descriptors from first to last, both included", py::arg("first"),
         py::arg("last"), py::arg("flags") = 0);
@@ -228,7 +228,7 @@ void register_data(py::module_ &m) {
     m.def(
         "pycapio_sync_file_range",
         [](const int fd, const off_t offset, const off_t nbytes, const unsigned flags) {
-            call([&] { return OsSystem::sync_file_range(fd, offset, nbytes, flags); });
+            call([&] { return CapioClient::syncFileRange(fd, offset, nbytes, flags); });
         },
         "Sync a part of a file", py::arg("fd"), py::arg("offset"), py::arg("nbytes"),
         py::arg("flags"));
@@ -240,8 +240,8 @@ void register_data(py::module_ &m) {
         [pointer_to](const int src, const int dst, const long count, Offset offset_src,
                      Offset offset_dst) {
             return call([&] {
-                return OsSystem::copy_file_range(src, pointer_to(offset_src), dst,
-                                                 pointer_to(offset_dst), count);
+                return CapioClient::copyFileRange(src, pointer_to(offset_src), dst,
+                                                  pointer_to(offset_dst), count);
             });
         },
         "Copy bytes from a file to another", py::arg("src"), py::arg("dst"), py::arg("count"),
@@ -250,7 +250,7 @@ void register_data(py::module_ &m) {
         "pycapio_sendfile",
         [pointer_to](const int out_fd, const int in_fd, Offset offset, const long count) {
             return call(
-                [&] { return OsSystem::sendfile(out_fd, in_fd, pointer_to(offset), count); });
+                [&] { return CapioClient::sendfile(out_fd, in_fd, pointer_to(offset), count); });
         },
         "Copy bytes between descriptors", py::arg("out_fd"), py::arg("in_fd"), py::arg("offset"),
         py::arg("count"));
@@ -287,40 +287,44 @@ void register_metadata(py::module_ &m) {
     m.def(
         "pycapio_statx",
         [](const Path &path, const int flags, const unsigned mask, const int dir_fd) {
-            StatxInfo info{};
-            call([&] { return OsSystem::statx(dir_fd, path.c_str(), flags, mask, info); }, path);
+            struct statx info{};
+            call([&] { return CapioClient::statx(dir_fd, path.c_str(), flags, mask, &info); },
+                 path);
+            const auto time = [](const statx_timestamp &from) {
+                return static_cast<long long>(from.tv_sec) * 1000000000LL + from.tv_nsec;
+            };
             py::dict result;
-            result["stx_mask"]     = info.mask;
-            result["stx_mode"]     = info.mode;
-            result["stx_ino"]      = info.ino;
-            result["stx_nlink"]    = info.nlink;
-            result["stx_uid"]      = info.uid;
-            result["stx_gid"]      = info.gid;
-            result["stx_size"]     = info.size;
-            result["stx_blocks"]   = info.blocks;
-            result["stx_blksize"]  = info.blksize;
-            result["stx_atime_ns"] = info.atime_ns;
-            result["stx_btime_ns"] = info.btime_ns;
-            result["stx_ctime_ns"] = info.ctime_ns;
-            result["stx_mtime_ns"] = info.mtime_ns;
+            result["stx_mask"]     = info.stx_mask;
+            result["stx_mode"]     = info.stx_mode;
+            result["stx_ino"]      = info.stx_ino;
+            result["stx_nlink"]    = info.stx_nlink;
+            result["stx_uid"]      = info.stx_uid;
+            result["stx_gid"]      = info.stx_gid;
+            result["stx_size"]     = info.stx_size;
+            result["stx_blocks"]   = info.stx_blocks;
+            result["stx_blksize"]  = info.stx_blksize;
+            result["stx_atime_ns"] = time(info.stx_atime);
+            result["stx_btime_ns"] = time(info.stx_btime);
+            result["stx_ctime_ns"] = time(info.stx_ctime);
+            result["stx_mtime_ns"] = time(info.stx_mtime);
             return result;
         },
         "Extended metadata of a path, as a dictionary", py::arg("path"), py::arg("flags") = 0,
-        py::arg("mask") = OsSystem::STATX_DEFAULT_MASK, py::arg("dir_fd") = AT_FDCWD);
+        py::arg("mask") = STATX_BASIC_STATS | STATX_BTIME, py::arg("dir_fd") = AT_FDCWD);
     m.def(
         "pycapio_fstatfs",
         [](const int fd) {
-            StatFsInfo info{};
-            call([&] { return OsSystem::fstatfs(fd, info); });
+            struct statfs info{};
+            call([&] { return CapioClient::fstatfs(fd, &info); });
             py::dict result;
-            result["f_type"]    = info.type;
-            result["f_bsize"]   = info.bsize;
-            result["f_blocks"]  = info.blocks;
-            result["f_bfree"]   = info.bfree;
-            result["f_bavail"]  = info.bavail;
-            result["f_files"]   = info.files;
-            result["f_ffree"]   = info.ffree;
-            result["f_namelen"] = info.namelen;
+            result["f_type"]    = static_cast<long>(info.f_type);
+            result["f_bsize"]   = static_cast<long>(info.f_bsize);
+            result["f_blocks"]  = info.f_blocks;
+            result["f_bfree"]   = info.f_bfree;
+            result["f_bavail"]  = info.f_bavail;
+            result["f_files"]   = info.f_files;
+            result["f_ffree"]   = info.f_ffree;
+            result["f_namelen"] = OsSystem::name_max(info);
             return result;
         },
         "Metadata of the file system of a descriptor, as a dictionary", py::arg("fd"));

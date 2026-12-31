@@ -51,10 +51,10 @@ the rules of the code of CAPIO that PyCAPIO compiles.
 ## macOS
 
 - CAPIO's `libcapio` and `common/platform.hpp` provide the macOS support for CAPIO itself.
-- What differs between Linux and macOS in PyCAPIO's own bindings (`struct stat` / `struct statfs` /
-  `struct statx` fields, and portable fallbacks when `CapioClient` returns `-ENOSYS` for Linux-only
-  calls on macOS) lives in `OsSystem`, with one source file per system (`src/platform/linux.cpp`
-  and `src/platform/macos.cpp`) selected by CMake: other code has no `#ifdef __APPLE__`.
+- What differs between Linux and macOS in PyCAPIO's own bindings (extra `os.stat_result` fields
+  and `statfs` maximum filename length) lives in `OsSystem`, with one source file per system
+  (`src/platform/linux.cpp` and `src/platform/macos.cpp`) selected by CMake: other code has no
+  `#ifdef __APPLE__`.
 
 ## Comments and documentation
 

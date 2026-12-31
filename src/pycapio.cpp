@@ -74,7 +74,8 @@ int init_capio(const std::filesystem::path &capio_dir, const std::string &app_na
 void teardown_capio(const bool teardown_server) {
     const pid_t server = teardown_server ? CapioServer::serverPid() : -1;
     CapioServer::stop(teardown_server);
-    if (server > 0 && CapioServer::serverPid() == -1 && Platform::processStartTime(server).empty()) {
+    if (server > 0 && CapioServer::serverPid() == -1 &&
+        Platform::processStartTime(server).empty()) {
         // The server's main thread has ended; wait for its remaining threads so waitpid reaps it
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline) {
