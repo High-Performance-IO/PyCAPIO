@@ -70,10 +70,12 @@ def shm_exists(name):
 
 
 def clients_file(workflow):
-    """The file that the PyCAPIO processes of a workflow lock."""
-    darwin_user_temp_dir = 65537  # a name that Python does not have
-    directory = os.confstr(darwin_user_temp_dir) if sys.platform == "darwin" else "/dev/shm"
-    return Path(directory, f"{workflow}_pycapio_clients")
+    """The file that the libcapio processes of a workflow lock."""
+    if sys.platform == "darwin":
+        directory = os.environ.get("TMPDIR") or "/tmp"
+    else:
+        directory = "/dev/shm"
+    return Path(directory, f"{workflow}_libcapio_clients")
 
 
 def _is_capio_proc(proc):

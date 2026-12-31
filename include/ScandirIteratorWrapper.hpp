@@ -1,10 +1,12 @@
-#ifndef LIBCAPIO_SCANDIR_ITERATOR_WRAPPER_HPP
-#define LIBCAPIO_SCANDIR_ITERATOR_WRAPPER_HPP
+#ifndef PYCAPIO_SCANDIR_ITERATOR_WRAPPER_HPP
+#define PYCAPIO_SCANDIR_ITERATOR_WRAPPER_HPP
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 
+#include <dirent.h>
 #include <sys/types.h>
 
 /**
@@ -20,6 +22,10 @@ class CapioDirEntry {
     unsigned char type_;
 
     /// @brief Whether the entry has the file type @p format (@c S_IF*).
+    /// @param type Expected directory entry type (@c DT_*).
+    /// @param format Expected @c st_mode file-type mask (@c S_IF*).
+    /// @param follow_symlinks Follow symbolic links when falling back to @c stat.
+    /// @return @c true if the entry matches the requested file type.
     [[nodiscard]] bool has_type(unsigned char type, mode_t format, bool follow_symlinks) const;
 
   public:
@@ -32,54 +38,76 @@ class CapioDirEntry {
                   unsigned char type);
 
     /// @brief Entry name (final path component).
+    /// @return Entry filename.
     [[nodiscard]] std::string name() const;
 
     /// @brief Full path of the entry (base path joined with the name).
+    /// @return Directory path joined with the entry name.
     [[nodiscard]] std::string path() const;
 
     /// @brief Inode number of the entry.
+    /// @return 64-bit inode number.
     [[nodiscard]] uint64_t inode() const;
 
     /// @brief Return @c true if the entry is a directory.
     /// @param follow_symlinks Follow symbolic links when resolving the type.
+    /// @return @c true if the entry is a directory.
     [[nodiscard]] bool is_dir(bool follow_symlinks = true) const;
 
     /// @brief Return @c true if the entry is a regular file.
     /// @param follow_symlinks Follow symbolic links when resolving the type.
+    /// @return @c true if the entry is a regular file.
     [[nodiscard]] bool is_file(bool follow_symlinks = true) const;
 
     /// @brief Return @c true if the entry is a symbolic link.
+    /// @return @c true if the entry is a symbolic link.
     [[nodiscard]] bool is_symlink() const;
 };
 
 /**
  * @brief Iterator over the contents of a CAPIO directory.
  *
- * Implements the Python iterator and context-manager protocols, yielding
- * @ref CapioDirEntry objects. Exposed to Python as @c PyCapioScandirWrapper and
- * used by the @c scandir / @c listdir proxies.
+ * Implements the native backing for @c PyCapioScandirWrapper and is used by the
+ * @c scandir / @c listdir proxies. Reads entries via @c CapioClient::getdents64,
+ * falling back to POSIX @c fdopendir / @c readdir when the host platform does
+ * not provide @c getdents64 for kernel-backed directories.
  */
 class ScandirIteratorWrapper {
     std::filesystem::path path;
     int file_descriptor = -1;
-    std::string buffer;  ///< Records read from the directory
-    size_t position = 0; ///< Next record in the buffer
+    DIR *dir_           = nullptr; ///< Fallback stream when getdents64 returns -ENOSYS
+    std::string buffer;            ///< Records read from the directory
+    size_t position = 0;           ///< Next record in the buffer
+
+    /// @brief Read the next non-dot entry from @c dir_.
+    /// @return Next entry, or @c std::nullopt when the directory stream ends.
+    /// @throws CapioOsError If @c readdir fails.
+    std::optional<CapioDirEntry> next_from_dir();
 
   public:
     /// @brief Open @p path for scanning.
+    /// @param path Directory path to scan.
+    /// @throws PyCapioException If CAPIO is not initialized.
+    /// @throws CapioOsError If opening @p path fails.
     explicit ScandirIteratorWrapper(const std::filesystem::path &path);
 
-    /// @brief Close the underlying directory descriptor.
+    /// @brief Close the underlying directory descriptor and stream.
     ~ScandirIteratorWrapper();
 
-    /// @brief Return the next entry, or raise @c StopIteration when exhausted.
-    CapioDirEntry next();
+    ScandirIteratorWrapper(const ScandirIteratorWrapper &)            = delete;
+    ScandirIteratorWrapper &operator=(const ScandirIteratorWrapper &) = delete;
+
+    /// @brief Return the next entry, or @c std::nullopt when exhausted.
+    /// @return Next directory entry, or @c std::nullopt at end of directory.
+    /// @throws CapioOsError If reading directory entries fails.
+    std::optional<CapioDirEntry> next();
 
     /// @brief Return @c *this so the object is its own iterator.
+    /// @return Reference to this iterator.
     ScandirIteratorWrapper &iter();
 
-    /// @brief Release the directory descriptor early.
+    /// @brief Release the directory descriptor and stream early.
     void close();
 };
 
-#endif // LIBCAPIO_SCANDIR_ITERATOR_WRAPPER_HPP
+#endif // PYCAPIO_SCANDIR_ITERATOR_WRAPPER_HPP

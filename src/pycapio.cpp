@@ -1,7 +1,10 @@
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -9,16 +12,79 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
+#include <libcapio.hpp>
+
+#include "Errors.hpp"
 #include "IOWrapper.hpp"
 #include "OsPath.hpp"
 #include "PosixBindings.hpp"
-#include "PyCapioException.hpp"
 #include "ScandirIteratorWrapper.hpp"
-#include "libcapio.hpp"
+#include "common/constants.hpp"
 
 namespace py11 = pybind11;
 using namespace pybind11::literals;
 using ReleaseGil = py11::call_guard<py11::gil_scoped_release>;
+
+namespace {
+
+constexpr int PYCAPIO_DEFAULT_SERVER_TIMEOUT = 10;
+constexpr char PYCAPIO_MEMORY_VARIANT[]      = "memory";
+constexpr char PYCAPIO_FS_VARIANT[]          = "fs";
+
+std::string active_variant() {
+    return CapioClient::isMemoryVariant() ? PYCAPIO_MEMORY_VARIANT : PYCAPIO_FS_VARIANT;
+}
+
+int init_capio(const std::filesystem::path &capio_dir, const std::string &app_name,
+               const std::string &workflow_name, const std::string &server_exec_path,
+               const std::string &capio_cl_config, const int await_server_timeout_seconds,
+               const std::string &variant) {
+    const std::string current = active_variant();
+    if (!variant.empty() && variant != PYCAPIO_MEMORY_VARIANT && variant != PYCAPIO_FS_VARIANT) {
+        throw PyCapioException("Unknown CAPIO variant '" + variant + "': use '" +
+                               PYCAPIO_MEMORY_VARIANT + "' or '" + PYCAPIO_FS_VARIANT + "'");
+    }
+    if (!variant.empty() && variant != current) {
+        throw PyCapioException("This process uses the " + current +
+                               " variant of CAPIO: set CAPIO_VARIANT=" + variant +
+                               " before PyCAPIO is imported to use the " + variant + " one");
+    }
+
+    CapioServer::Options options;
+    options.capio_dir       = capio_dir;
+    options.app_name        = app_name;
+    options.workflow_name   = workflow_name;
+    options.executable      = server_exec_path;
+    options.config_path     = capio_cl_config;
+    options.timeout_seconds = await_server_timeout_seconds;
+
+    try {
+        return static_cast<int>(CapioServer::start(options));
+    } catch (const std::runtime_error &error) {
+        throw PyCapioException(error.what());
+    }
+}
+
+void teardown_capio(const bool teardown_server) { CapioServer::stop(teardown_server); }
+
+std::filesystem::path get_capio_dir() {
+    if (!CapioClient::isConnected()) {
+        throw PyCapioException("CAPIO is not initialized");
+    }
+    return CapioClient::capioDir();
+}
+
+std::string resolve_path(const std::filesystem::path &path, const int dir_fd) {
+    return CapioClient::capioPath(path, dir_fd).value_or(path.native());
+}
+
+std::string fd_path(const int fd) {
+    const auto path = CapioClient::fdPath(fd);
+    if (!path) {
+        throw CapioOsError(EBADF);
+    }
+    return *path;
+}
 
 template <IOMode Mode>
 void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_chunk) {
@@ -137,6 +203,8 @@ void register_IO_wrapper(py11::module_ &m, const char *name, uint64_t default_ch
     }
 }
 
+} // namespace
+
 // Built once for each variant, as _pycapio_memory and _pycapio_fs: see CMakeLists.txt
 PYBIND11_MODULE(PYCAPIO_MODULE_NAME, m) {
 
@@ -157,9 +225,6 @@ PYBIND11_MODULE(PYCAPIO_MODULE_NAME, m) {
                 std::rethrow_exception(exception);
             }
         } catch (const CapioOsError &error) {
-            // OSError picks the subclass of the error code, e.g. FileNotFoundError. Made here, as
-            // an except clause of Python 3.10 looks at the type that is set, not at the one of the
-            // value
             const auto arguments = error.path().empty()
                                        ? py11::make_tuple(error.code(), error.what())
                                        : py11::make_tuple(error.code(), error.what(), error.path());
@@ -173,35 +238,35 @@ PYBIND11_MODULE(PYCAPIO_MODULE_NAME, m) {
         }
     });
 
-    m.def("pycapio_init", &libcapio_init, "Initialize libcapio", py11::arg("CAPIO_DIR") = ".",
-          py11::arg("CAPIO_APP_NAME")               = CAPIO_DEFAULT_APP_NAME,
+    m.def("pycapio_init", &init_capio, "Initialize CAPIO and start or attach to its server",
+          py11::arg("CAPIO_DIR") = ".", py11::arg("CAPIO_APP_NAME") = CAPIO_DEFAULT_APP_NAME,
           py11::arg("CAPIO_WORKFLOW_NAME")          = CAPIO_DEFAULT_WORKFLOW_NAME,
           py11::arg("capio_server_exec_path")       = "capio_server",
           py11::arg("capio_cl_configuration_file")  = "",
           py11::arg("await_server_timeout_seconds") = PYCAPIO_DEFAULT_SERVER_TIMEOUT,
           py11::arg("variant")                      = "", ReleaseGil());
 
-    m.def("pycapio_teardown", &libcapio_teardown, "Teardown libcapio",
+    m.def("pycapio_teardown", &teardown_capio, "Teardown CAPIO",
           py11::arg("teardown_server") = false, ReleaseGil());
 
-    m.def("pycapio_is_initialized", &libcapio_is_initialized,
+    m.def("pycapio_is_initialized", &CapioClient::isConnected,
           "Whether CAPIO is initialized in this process");
 
-    m.def("pycapio_variant", &libcapio_variant,
+    m.def("pycapio_variant", &active_variant,
           "The CAPIO variant of this module, which CAPIO_VARIANT chose");
 
-    m.def("_resolve", &libcapio_resolve, "Absolute path of a CAPIO path", py11::arg("path"),
+    m.def("_resolve", &resolve_path, "Absolute path of a CAPIO path", py11::arg("path"),
           py11::arg("dir_fd") = AT_FDCWD);
 
-    m.def("pycapio_get_capio_dir", &libcapio_get_capio_dir, "Get capio directory");
+    m.def("pycapio_get_capio_dir", &get_capio_dir, "Get capio directory");
 
-    m.def("pycapio_is_capio_path", &libcapio_is_capio_path, "Whether CAPIO handles a path",
+    m.def("pycapio_is_capio_path", &CapioClient::isCapioPath, "Whether CAPIO handles a path",
           py11::arg("path"), py11::arg("dir_fd") = AT_FDCWD);
 
-    m.def("pycapio_is_capio_fd", &libcapio_is_capio_fd, "Whether a descriptor is of a CAPIO file",
-          py11::arg("fd"));
+    m.def("pycapio_is_capio_fd", &CapioClient::isCapioFd,
+          "Whether a descriptor is of a CAPIO file", py11::arg("fd"));
 
-    m.def("_fd_path", &libcapio_fd_path, "Path of the CAPIO file of a descriptor", py11::arg("fd"));
+    m.def("_fd_path", &fd_path, "Path of the CAPIO file of a descriptor", py11::arg("fd"));
 
     register_posix_bindings(m);
 
@@ -228,7 +293,18 @@ PYBIND11_MODULE(PYCAPIO_MODULE_NAME, m) {
         .def(py11::init<const std::filesystem::path &>(), py11::arg("path"), ReleaseGil())
         .def("__iter__", &ScandirIteratorWrapper::iter,
              py11::return_value_policy::reference_internal)
-        .def("__next__", &ScandirIteratorWrapper::next, ReleaseGil())
+        .def("__next__",
+             [](ScandirIteratorWrapper &self) {
+                 std::optional<CapioDirEntry> entry;
+                 {
+                     const py11::gil_scoped_release release;
+                     entry = self.next();
+                 }
+                 if (!entry) {
+                     throw py11::stop_iteration();
+                 }
+                 return std::move(*entry);
+             })
         .def("close", &ScandirIteratorWrapper::close, ReleaseGil())
         .def(
             "__enter__", [](ScandirIteratorWrapper &self) { return &self; },
@@ -267,5 +343,5 @@ PYBIND11_MODULE(PYCAPIO_MODULE_NAME, m) {
     // A process that ends without a teardown would lose what is still in the write cache. What is
     // registered later, as the teardown of CapioContext, runs first
     py11::module_::import("atexit").attr("register")(
-        py11::cpp_function([] { libcapio_teardown(false); }, ReleaseGil()));
+        py11::cpp_function([] { teardown_capio(false); }, ReleaseGil()));
 }

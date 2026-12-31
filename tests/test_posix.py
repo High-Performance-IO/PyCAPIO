@@ -268,5 +268,5 @@ def test_reinit(capio):
     pycapio_init(CAPIO_DIR=capio, CAPIO_WORKFLOW_NAME=WORKFLOW, CAPIO_APP_NAME=APP)
     pycapio_close(pycapio_open(f"{capio}/again.dat", CREATE))
     pycapio_teardown()
-    with pytest.raises(PyCAPIOException, match="cannot change"):
+    with pytest.raises(PyCAPIOException, match="already initialized"):
         pycapio_init(CAPIO_DIR=capio, CAPIO_WORKFLOW_NAME="another", CAPIO_APP_NAME=APP)

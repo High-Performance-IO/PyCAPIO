@@ -1,5 +1,5 @@
-#ifndef LIBCAPIO_IOWRAPPER_HPP
-#define LIBCAPIO_IOWRAPPER_HPP
+#ifndef PYCAPIO_IOWRAPPER_HPP
+#define PYCAPIO_IOWRAPPER_HPP
 
 #include <cstdint>
 #include <mutex>
@@ -109,4 +109,4 @@ template <IOMode Mode> class IOWrapper {
     [[nodiscard]] bool writable() const;
 };
 
-#endif // LIBCAPIO_IOWRAPPER_HPP
+#endif // PYCAPIO_IOWRAPPER_HPP

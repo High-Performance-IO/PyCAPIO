@@ -1,16 +1,17 @@
 #include "ScandirIteratorWrapper.hpp"
 
+#include <cerrno>
 #include <utility>
 
-#include <dirent.h>
 #include <fcntl.h>
-#include <pybind11/pybind11.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+#include <libcapio.hpp>
 
 #include "common/dirent.hpp"
 
-#include "PyCapioException.hpp"
-#include "libcapio.hpp"
+#include "Errors.hpp"
 
 // -----------------------------------------------------------------------------
 // CapioDirEntry Implementation
@@ -32,7 +33,8 @@ bool CapioDirEntry::has_type(const unsigned char type, const mode_t format,
         return type_ == type;
     }
     struct stat info{};
-    return libcapio_stat(path(), &info, follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW) == 0 &&
+    const int flags = follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW;
+    return CapioClient::fstatAt(AT_FDCWD, path().c_str(), &info, flags) == 0 &&
            (info.st_mode & S_IFMT) == format;
 }
 
@@ -51,24 +53,65 @@ bool CapioDirEntry::is_symlink() const { return has_type(DT_LNK, S_IFLNK, false)
 // -----------------------------------------------------------------------------
 
 ScandirIteratorWrapper::ScandirIteratorWrapper(const std::filesystem::path &path) : path(path) {
-    if (!libcapio_is_initialized()) {
+    if (!CapioClient::isConnected()) {
         throw PyCapioException("libcapio not initialized");
     }
 
-    file_descriptor = libcapio_open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (file_descriptor < 0) {
-        throw CapioOsError(-file_descriptor, path);
+    const long fd = CapioClient::openAt(AT_FDCWD, path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+        throw CapioOsError(static_cast<int>(-fd), path);
     }
+    file_descriptor = static_cast<int>(fd);
 }
 
 ScandirIteratorWrapper::~ScandirIteratorWrapper() { close(); }
 
-CapioDirEntry ScandirIteratorWrapper::next() {
+std::optional<CapioDirEntry> ScandirIteratorWrapper::next_from_dir() {
+    while (dir_ != nullptr) {
+        errno        = 0;
+        dirent *item = ::readdir(dir_);
+        if (item == nullptr) {
+            const int error = errno;
+            if (error != 0) {
+                throw CapioOsError(error, path);
+            }
+            close();
+            return std::nullopt;
+        }
+        if (std::string name = item->d_name; name != "." && name != "..") {
+            return CapioDirEntry{path, std::move(name), static_cast<uint64_t>(item->d_ino),
+                                 item->d_type};
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<CapioDirEntry> ScandirIteratorWrapper::next() {
+    if (dir_ != nullptr) {
+        return next_from_dir();
+    }
     while (file_descriptor >= 0) {
         if (position >= buffer.size()) {
             buffer.resize(64 * sizeof(linux_dirent64));
-            const long bytes = libcapio_getdents(file_descriptor, buffer.data(), buffer.size());
-            buffer.resize(bytes > 0 ? bytes : 0);
+            const long bytes = CapioClient::getdents64(file_descriptor, buffer.data(),
+                                                       static_cast<unsigned>(buffer.size()));
+            if (bytes == -ENOSYS) {
+                buffer.clear();
+                position = 0;
+                // Keep file_descriptor owned by CapioClient::close so FS descriptors notify CAPIO
+                const int dup_fd = ::dup(file_descriptor);
+                if (dup_fd < 0) {
+                    throw CapioOsError(errno, path);
+                }
+                dir_ = ::fdopendir(dup_fd);
+                if (dir_ == nullptr) {
+                    const int error = errno;
+                    ::close(dup_fd);
+                    throw CapioOsError(error, path);
+                }
+                return next_from_dir();
+            }
+            buffer.resize(bytes > 0 ? static_cast<size_t>(bytes) : 0);
             position = 0;
             if (bytes < 0) {
                 throw CapioOsError(static_cast<int>(-bytes), path);
@@ -82,17 +125,21 @@ CapioDirEntry ScandirIteratorWrapper::next() {
         const auto *entry = reinterpret_cast<const linux_dirent64 *>(buffer.data() + position);
         position += entry->d_reclen;
         if (std::string name = entry->d_name; name != "." && name != "..") {
-            return {path, std::move(name), entry->d_ino, entry->d_type};
+            return CapioDirEntry{path, std::move(name), entry->d_ino, entry->d_type};
         }
     }
-    throw pybind11::stop_iteration();
+    return std::nullopt;
 }
 
 ScandirIteratorWrapper &ScandirIteratorWrapper::iter() { return *this; }
 
 void ScandirIteratorWrapper::close() {
+    if (dir_ != nullptr) {
+        ::closedir(dir_);
+        dir_ = nullptr;
+    }
     if (file_descriptor >= 0) {
-        libcapio_close(file_descriptor);
+        CapioClient::close(file_descriptor);
         file_descriptor = -1;
     }
 }
